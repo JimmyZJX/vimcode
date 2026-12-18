@@ -377,7 +377,9 @@ function advanceNumberedPasteRepeat(keys: readonly RecordedKey[]): readonly Reco
   const { index: afterCount } = consumeCount(keys, 0);
   if (!isShortcutKey(keys[afterCount], '"')) return keys;
   const registerName = recordedKeyText(keys[afterCount + 1]);
-  const command = recordedKeyText(keys[afterCount + 2]);
+  // A count may follow the register: typed (`"12p`), or from a counted `.`.
+  const { index: afterRegisterCount } = consumeCount(keys, afterCount + 2);
+  const command = recordedKeyText(keys[afterRegisterCount]);
   if (registerName === undefined || !/^\d$/.test(registerName) || (command !== "p" && command !== "P")) return keys;
   const nextRegister = String(Math.min(9, Number(registerName) + 1));
   return [...keys.slice(0, afterCount + 1), shortcutKey(nextRegister), ...keys.slice(afterCount + 2)];

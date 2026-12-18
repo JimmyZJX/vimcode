@@ -337,6 +337,12 @@ describe("count around a register, without mappings", () => {
     expect(editor.getText()).toBe(alpha.slice(7));
     expect(vim.readRegister("a")).toBe(alpha.slice(6, 7));
   });
+
+  it('advances the numbered register when "1p is repeated with a count', () => {
+    const { editor, vim } = setup({}, "l1\nl2\nl3\nl4\nl5\nl6\nl7");
+    runKeys(vim, ["d", "d", "d", "d", "d", "d", '"', "1", "p", "2", ".", "."]);
+    expect(editor.getText()).toBe("l4\nl3\nl2\nl1\nl1\nl2\nl5\nl6\nl7");
+  });
 });
 
 // The VSCode host runs keys as plans, with an async clipboard and async native
