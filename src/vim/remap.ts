@@ -221,7 +221,8 @@ function mappingAction(state: HandlerState, mapping: NormalizedRemapping, prefix
     {
       type: "commands",
       mode: state.mode,
-      commands: consumesPrefix ? repeated(mapping.commands, typedCount(prefixKeys)) : mapping.commands,
+      commands: mapping.commands,
+      repeat: consumesPrefix ? typedCount(prefixKeys) : 1,
     },
   ]);
 }
@@ -246,10 +247,6 @@ function keysAction(
 function typedCount(prefixKeys: readonly string[]): number {
   const count = Number(prefixKeys.filter(key => /^\d$/.test(key)).join(""));
   return Number.isInteger(count) && count > 0 ? count : 1;
-}
-
-function repeated<T>(items: readonly T[], count: number): readonly T[] {
-  return Array.from({ length: count }, () => items).flat();
 }
 
 function replayedPrefix(state: HandlerState, prefixKeys: readonly string[]): readonly KeyToDispatch[] {

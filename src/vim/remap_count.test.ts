@@ -294,6 +294,13 @@ describe("a commands-only mapping after a count", () => {
     expect(editor.getText()).toBe("def");
   });
 
+  it("does not expand a huge count when the key is parsed", () => {
+    const { vim } = setup(hover);
+    runKeys(vim, [..."999999999"]);
+    // A host parses the key on keydown; running the plan would take the count's time.
+    expect(vim.handleKey("K")).not.toBeNull();
+  });
+
   it("keeps the count after a <Nop> mapping, as in Neovim", () => {
     const { editor, vim } = setup({ normalModeKeyBindingsNonRecursive: [{ before: ["Q"], after: ["<Nop>"] }] });
     runKeys(vim, ["2", "Q", "d", "d"]);

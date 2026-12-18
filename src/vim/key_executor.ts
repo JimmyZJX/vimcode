@@ -609,7 +609,7 @@ export class KeyExecutor {
         return;
       }
       if (action.type === "commands") {
-        this.enqueueCommands(action.commands, 0, replay);
+        this.enqueueCommands(action.commands, action.repeat, 0, replay);
         return;
       }
       if (action.type === "sequence") {
@@ -643,7 +643,7 @@ export class KeyExecutor {
         this.enqueueRedispatchedKeys(action.keys);
         break;
       case "commands":
-        this.enqueueCommands(action.commands);
+        this.enqueueCommands(action.commands, action.repeat);
         break;
       case "sequence":
         this.enqueueActionSequence(action.actions);
@@ -851,7 +851,7 @@ export class KeyExecutor {
         this.enqueueRedispatchedKeys(action.keys, 0, next);
         return;
       case "commands":
-        this.enqueueCommands(action.commands, 0, next);
+        this.enqueueCommands(action.commands, action.repeat, 0, next);
         return;
       case "sequence":
         // Flattening preserves order; remap-generated sequences contain keys
@@ -894,18 +894,22 @@ export class KeyExecutor {
 
   private enqueueCommands(
     commands: readonly VimCommandMapping[],
+    repeat = 1,
     index = 0,
     onComplete: () => void = () => {}
   ): void {
     const command = commands[index];
     if (command === undefined) {
-      onComplete();
+      // Each round is queued when the one before ends, so a huge count costs
+      // nothing until it runs.
+      if (repeat > 1 && commands.length > 0) this.enqueueCommands(commands, repeat - 1, 0, onComplete);
+      else onComplete();
       return;
     }
     this.enqueueRun(() => {
       const epoch = this.queueEpoch;
       const next = () => {
-        if (this.queueEpoch === epoch) this.enqueueCommands(commands, index + 1, onComplete);
+        if (this.queueEpoch === epoch) this.enqueueCommands(commands, repeat, index + 1, onComplete);
       };
       const result = this.options.executeCommand?.(command);
       if (result !== undefined && typeof (result as Promise<void>).then === "function") {

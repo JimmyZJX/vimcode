@@ -241,7 +241,9 @@ export type EffectAction<T> = {
 // [fromRemap] marks a user remap's expansion (see [isRemapClaim] in remap.ts).
 type VoidKeyAction =
   | { type: "keys"; mode: VimMode; keys: readonly KeyToDispatch[]; fromRemap?: boolean }
-  | { type: "commands"; mode: VimMode; commands: readonly VimCommandMapping[]; fromRemap?: boolean }
+  // [repeat]: how many times to run [commands] (a count typed before a
+  // commands-only remap); 1 when absent.
+  | { type: "commands"; mode: VimMode; commands: readonly VimCommandMapping[]; repeat?: number; fromRemap?: boolean }
   | { type: "sequence"; mode: VimMode; actions: readonly KeyAction<void>[]; fromRemap?: boolean };
 
 export type KeyAction<T> = EffectAction<T> | (T extends void ? VoidKeyAction : never);
