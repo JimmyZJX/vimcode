@@ -107,6 +107,15 @@ describe("clearPending", () => {
     runKeys(vim, ["."]);
     expect(editor.getText()).toBe("c");
   });
+
+  it("keeps a change when only the first key of a mapping is pending", () => {
+    const editor = new InMemoryVimEditor("abcdef");
+    const vim = new Vim(editor, { normalModeKeyBindingsNonRecursive: [{ before: ["g", "x"], after: ["d", "d"] }] });
+    runKeys(vim, ["x", "g"]);
+    vim.clearPending();
+    runKeys(vim, ["."]);
+    expect(editor.getText()).toBe("cdef");
+  });
 });
 
 describe("prompt line keys", () => {

@@ -247,6 +247,14 @@ describe("nested expansions", () => {
     expect(head(editor)).toEqual({ row: 0, column: 0 });
   });
 
+  it("stop with E223 keeping the last change when every key of the chain is mapped", () => {
+    const { editor, vim } = setup({
+      normalModeKeyBindings: [{ before: ["a"], after: ["b", "j"] }, { before: ["b"], after: ["a", "j"] }],
+    });
+    runKeys(vim, ["d", "d", "a", "."]);
+    expect(editor.getText()).toBe("l3\nl4\nl5\nl6");
+  });
+
   it("count nesting depth, not expansions: a long flat rhs runs in full", () => {
     const { editor, vim } = setup({
       normalModeKeyBindings: [{ before: ["Q"], after: Array.from({ length: 1100 }, () => "k") }],

@@ -1647,14 +1647,15 @@ export class Vim {
       && (this.keyExecutor.isPending()
         ? this.remapIsPending() || isRemapClaim(parsed.result)
         : hasRemapStartingWith(this.remaps, this.currentRemapMode(), key, this.dispatchWhenEvaluator));
-    const normalContext = this.isExecutorNormalContext() && !remapMayClaimKey;
-    const recordable = normalContext && !this.globalState.repeat.isReplaying() && !alreadyRecorded;
+    const recordingContext = this.isExecutorNormalContext() && !this.globalState.repeat.isReplaying() && !alreadyRecorded;
+    const recordable = recordingContext && !remapMayClaimKey;
     // Commit any in-flight dot-repeat recording before this framework key,
     // mirroring legacy [dispatchKey]. A framework key never reaches
     // [dispatchKey], so without this a following command (e.g. `99<C-a>` then
     // `111<C-x>`) would extend the previous command's recording instead of
-    // starting fresh.
-    if (recordable) {
+    // starting fresh. A key a remap may claim commits it too: the chord can be
+    // abandoned ([clearPending], E223) before its expansion would.
+    if (recordingContext) {
       this.globalState.repeat.maybeFinish({ mode: this.modeState, isPending: this.isPending() });
     }
     const modeBefore = this.modeState;
