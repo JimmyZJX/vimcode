@@ -8,6 +8,7 @@ import {
   KeyToDispatch,
   PendingEffect,
   QueuedRunResult,
+  RemapChain,
   cloneHandlerState,
   combineHandleResults,
   initialHandlerState,
@@ -52,9 +53,10 @@ export type KeyExecutorOptions = {
    * typed keys. Defaults to this executor's own [handle], which is enough for
    * standalone use/tests; the integrating owner overrides it to also fall back
    * to any not-yet-migrated dispatcher. The executor itself knows nothing about
-   * that fallback.
+   * that fallback. [options] carries [KeyToDispatch.alreadyRecorded] and
+   * [KeyToDispatch.remapChain].
    */
-  redispatch?: (key: string, allowRemap: boolean) => QueuedRunResult<void>;
+  redispatch?: (key: string, allowRemap: boolean, options?: { alreadyRecorded: boolean; remapChain: RemapChain | undefined }) => QueuedRunResult<void>;
   /**
    * Apply the Vim mode an accepted action targets (the [mode] on the action /
    * effect). The executor owns mode transitions: after running an action it
@@ -119,6 +121,20 @@ export class KeyExecutor {
    * the editor only after earlier effects have finished.
    */
   private readonly effectQueue: Array<() => QueuedRunResult<void>> = [];
+  /**
+   * The place in [effectQueue] of the queued run being executed: work it
+   * enqueues goes there, ahead of the work queued before it, in order. A remap
+   * expansion's keys then run before the rest of an outer expansion that is
+   * still queued, as Vim inserts a mapping's rhs at the front of the typeahead
+   * (`nmap x Zl` + `nnoremap Z dd`: `x` runs `dd`, then `l`). An async
+   * continuation of the run keeps the run's anchor ([continueRun]). Undefined
+   * outside a run: new work (a key typed while the queue waits) goes to the
+   * back. [next] counts from the front; it stays valid while the run is
+   * pending, because nothing is dequeued until it finishes.
+   */
+  private anchor: { next: number } | undefined;
+  /** Bumped by [clearQueuedWork]; a run's continuation stops when it moved. */
+  private queueEpoch = 0;
   /** Frames opened by [runNested], innermost last, and how many external
       commands each one's effects are waiting on ([awaitExternal]). */
   private readonly nestedFrames: { awaitingExternal: number; done: Promise<void> }[] = [];
@@ -250,10 +266,13 @@ export class KeyExecutor {
       then drain only the effects produced by that key. */
   runReentrant(run: () => void): void {
     const suspended = this.effectQueue.splice(0);
+    const anchor = this.anchor;
+    this.anchor = undefined;
     try {
       run();
       this.drainReentrantEffects();
     } finally {
+      this.anchor = anchor;
       this.effectQueue.unshift(...suspended);
     }
   }
@@ -358,11 +377,15 @@ export class KeyExecutor {
       closeFrame();
     };
     let result: QueuedRunResult<void>;
+    const anchor = this.anchor;
+    this.anchor = undefined;
     try {
       result = run();
     } catch (error) {
       restore();
       throw error;
+    } finally {
+      this.anchor = anchor;
     }
     if (!isPromiseLike(result) && !this.draining) {
       restore();
@@ -386,7 +409,7 @@ export class KeyExecutor {
       while (this.effectQueue.length > 0) {
         const run = this.effectQueue.shift();
         if (run === undefined) return;
-        const result = run();
+        const result = this.runQueued(run);
         if (isPromiseLike(result)) {
           throw new Error("re-entrant key execution produced an asynchronous effect");
         }
@@ -640,15 +663,18 @@ export class KeyExecutor {
     onComplete: () => void = () => {}
   ): void {
     this.enqueueRun(() => {
+      const epoch = this.queueEpoch;
       const runEffect = (): QueuedRunResult<void> => {
-        const finish = () => onComplete();
+        const finish = () => {
+          if (this.queueEpoch === epoch) onComplete();
+        };
         const result = action.run();
-        if (isPromiseLike(result)) return Promise.resolve(result).then(finish);
+        if (isPromiseLike(result)) return Promise.resolve(result).then(this.continueRun(finish));
         finish();
       };
       const before = this.options.beforeEffect?.(action);
       return isPromiseLike(before)
-        ? Promise.resolve(before).then(runEffect)
+        ? Promise.resolve(before).then(this.continueRun(runEffect))
         : runEffect();
     });
   }
@@ -670,7 +696,7 @@ export class KeyExecutor {
       };
       const before = this.options.beforeEffect?.(effect);
       return isPromiseLike(before)
-        ? Promise.resolve(before).then(run, error => {
+        ? Promise.resolve(before).then(this.continueRun(run), error => {
             this.stateGeneration++;
             throw error;
           })
@@ -684,7 +710,8 @@ export class KeyExecutor {
    * effect actions and for a pending continuation's [PendingEffect].
    */
   private enqueueRun(run: () => QueuedRunResult<void>): void {
-    this.effectQueue.push(run);
+    if (this.anchor === undefined) this.effectQueue.push(run);
+    else this.effectQueue.splice(this.anchor.next++, 0, run);
     if (this.draining) return;
     this.draining = true;
     if (this.resolveIdle === undefined) {
@@ -708,7 +735,7 @@ export class KeyExecutor {
       if (run === undefined) break;
       let result: QueuedRunResult<void>;
       try {
-        result = run();
+        result = this.runQueued(run);
       } catch (error) {
         this.failEffects(error);
         return;
@@ -726,6 +753,40 @@ export class KeyExecutor {
     this.resolveIdle = undefined;
     this.rejectIdle = undefined;
     resolveIdle?.();
+  }
+
+  // Run a queued run with its [anchor] at the front of the queue.
+  private runQueued(run: () => QueuedRunResult<void>): QueuedRunResult<void> {
+    const anchor = this.anchor;
+    this.anchor = { next: 0 };
+    try {
+      return run();
+    } finally {
+      this.anchor = anchor;
+    }
+  }
+
+  /** Wrap [resume], an async continuation of the queued run being executed
+      (called before that run's promise settles), so the work it enqueues
+      keeps the run's place in the queue ([anchor]). */
+  continueRun<T>(resume: () => T): () => T {
+    const anchor = this.anchor;
+    return () => {
+      const previous = this.anchor;
+      this.anchor = anchor;
+      try {
+        return resume();
+      } finally {
+        this.anchor = previous;
+      }
+    };
+  }
+
+  /** Drop all queued work, including the rest of the run being executed (a
+      runaway recursive mapping, see [Vim]). */
+  clearQueuedWork(): void {
+    this.effectQueue.length = 0;
+    this.queueEpoch++;
   }
 
   private failEffects(error: unknown): void {
@@ -816,11 +877,13 @@ export class KeyExecutor {
       return;
     }
     this.enqueueRun(() => {
-      const result = this.redispatch(key.key, key.allowRemap);
-      if (isPromiseLike(result)) {
-        return Promise.resolve(result).then(() => this.enqueueRedispatchedKeys(keys, index + 1, onComplete));
-      }
-      this.enqueueRedispatchedKeys(keys, index + 1, onComplete);
+      const epoch = this.queueEpoch;
+      const next = () => {
+        if (this.queueEpoch === epoch) this.enqueueRedispatchedKeys(keys, index + 1, onComplete);
+      };
+      const result = this.redispatch(key.key, key.allowRemap, { alreadyRecorded: key.alreadyRecorded === true, remapChain: key.remapChain });
+      if (isPromiseLike(result)) return Promise.resolve(result).then(this.continueRun(next));
+      next();
       return;
     });
   }
@@ -840,11 +903,15 @@ export class KeyExecutor {
       return;
     }
     this.enqueueRun(() => {
+      const epoch = this.queueEpoch;
+      const next = () => {
+        if (this.queueEpoch === epoch) this.enqueueCommands(commands, index + 1, onComplete);
+      };
       const result = this.options.executeCommand?.(command);
       if (result !== undefined && typeof (result as Promise<void>).then === "function") {
-        return Promise.resolve(result).then(() => this.enqueueCommands(commands, index + 1, onComplete));
+        return Promise.resolve(result).then(this.continueRun(next));
       }
-      this.enqueueCommands(commands, index + 1, onComplete);
+      next();
       return;
     });
   }
@@ -854,8 +921,12 @@ export class KeyExecutor {
    * pipeline when configured, otherwise re-enters this executor. The executor
    * does not know what (if anything) the owner does beyond this executor.
    */
-  private redispatch(key: string, allowRemap: boolean): QueuedRunResult<void> {
-    if (this.options.redispatch !== undefined) return this.options.redispatch(key, allowRemap);
+  private redispatch(
+    key: string,
+    allowRemap: boolean,
+    options: { alreadyRecorded: boolean; remapChain: RemapChain | undefined } = { alreadyRecorded: false, remapChain: undefined }
+  ): QueuedRunResult<void> {
+    if (this.options.redispatch !== undefined) return this.options.redispatch(key, allowRemap, options);
     this.handle(key, allowRemap);
   }
 

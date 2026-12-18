@@ -9,6 +9,7 @@
 //   `gq` cursor on the first non-blank of the last formatted line, `gw` keeping
 //   the cursor.
 
+import { CommentLeader, commentLeaderEnd, commentLeaders } from "../comment_leader.js";
 import { VimEditorCapabilities } from "../editor.js";
 import { firstNonWhitespaceColumn } from "../motion.js";
 import type { ResolvedTarget } from "../operator_target.js";
@@ -43,11 +44,17 @@ export function applyFormat(
   // Rows inserted/removed by the spans formatted so far; spans are disjoint
   // and sorted, so this is the row shift for everything below them.
   let delta = 0;
-  const spanShifts: { startRow: number; endRow: number; original: readonly string[]; replacement: readonly string[]; delta: number }[] = [];
+  const spanShifts: SpanShift[] = [];
   for (const span of spans) {
     const original: string[] = [];
     for (let row = span.startRow; row <= span.endRow; row++) original.push(editor.line(row));
-    const replacement = reflowLines(original, width);
+    // A declared token keeps the flags of its default entry (`b:#`), so `#!`
+    // and `#x` lines stay out of the comments around them.
+    const declared = commentLeaders(editor, span.startRow).map(
+      leader => COMMENT_LEADERS.find(({ token }) => token === leader.token) ?? leader
+    );
+    const leaders = declared.length > 0 ? declared : COMMENT_LEADERS;
+    const replacement = reflowLines(original, width, leaders);
     edits.push({
       range: {
         start: { row: span.startRow, column: 0 },
@@ -61,7 +68,7 @@ export function applyFormat(
       row: span.startRow + delta + replacement.length - 1,
       column: firstNonWhitespaceColumn(lastLine),
     });
-    spanShifts.push({ ...span, original, replacement, delta: replacement.length - original.length });
+    spanShifts.push({ ...span, original, replacement, leaders, delta: replacement.length - original.length });
     delta += replacement.length - original.length;
   }
 
@@ -71,12 +78,19 @@ export function applyFormat(
   editor.applyEdits(edits, selectionsAfter);
 }
 
+type SpanShift = RowSpan & {
+  original: readonly string[];
+  replacement: readonly string[];
+  leaders: readonly CommentLeader[];
+  delta: number;
+};
+
 // `gw`: keep the cursor "at the same position in the text" — a head inside a
 // formatted span follows the character it was on through the reflow; a head
 // outside the spans only shifts by the row delta of the spans above it.
 function restoredHead(
   head: { row: number; column: number },
-  spanShifts: readonly { startRow: number; endRow: number; original: readonly string[]; replacement: readonly string[]; delta: number }[],
+  spanShifts: readonly SpanShift[],
   textwidth: number
 ): { row: number; column: number } {
   let rowShift = 0;
@@ -87,7 +101,7 @@ function restoredHead(
     }
     if (span.startRow <= head.row) {
       const relative = { row: head.row - span.startRow, column: head.column };
-      const mapped = reflowLinesWithCursor(span.original, textwidth, relative).cursor;
+      const mapped = reflowLinesWithCursor(span.original, textwidth, relative, span.leaders).cursor;
       if (mapped === undefined) {
         // No word to follow (e.g. the head sat on a line the reflow dropped):
         // clamp the coordinates into the replacement.
@@ -155,7 +169,7 @@ function formatRowSpans(editor: VimEditorCapabilities, target: ResolvedTarget): 
 // (`://`, `b:#`, `:%`, `n:>`). [blankRequired] is the 'b' flag: the leader only
 // counts when followed by whitespace or end-of-line. Three-piece (`/* */`) and
 // first-line-only (`fb:-`) leaders are not handled.
-const COMMENT_LEADERS: readonly { token: string; blankRequired: boolean }[] = [
+const COMMENT_LEADERS: readonly CommentLeader[] = [
   { token: "//", blankRequired: false },
   { token: "#", blankRequired: true },
   { token: "%", blankRequired: false },
@@ -166,24 +180,19 @@ type ParsedLine = {
   // Indent + leader + the whitespace following it; repeated on every
   // continuation line of the chunk (taken from the chunk's first line).
   prefix: string;
-  // The leader token (`//`, `#`, ...) or undefined for plain text; a change of
+  // The leader (`//`, `#`, ...) or undefined for plain text; a change of
   // leader starts a new paragraph chunk.
   leader: string | undefined;
   // The line's content after [prefix].
   text: string;
 };
 
-function parseLine(line: string): ParsedLine {
-  const indent = /^[ \t]*/.exec(line)![0];
-  const rest = line.slice(indent.length);
-  for (const { token, blankRequired } of COMMENT_LEADERS) {
-    if (!rest.startsWith(token)) continue;
-    const after = rest.slice(token.length);
-    if (blankRequired && after.length > 0 && !/^[ \t]/.test(after)) continue;
-    const gap = /^[ \t]*/.exec(after)![0];
-    return { prefix: indent + token + gap, leader: token, text: after.slice(gap.length) };
-  }
-  return { prefix: indent, leader: undefined, text: rest };
+function parseLine(line: string, leaders: readonly CommentLeader[]): ParsedLine {
+  const indent = /^[ \t]*/.exec(line)![0].length;
+  const leaderEnd = commentLeaderEnd(line, indent, leaders);
+  if (leaderEnd === undefined) return { prefix: line.slice(0, indent), leader: undefined, text: line.slice(indent) };
+  const textStart = leaderEnd + /^[ \t]*/.exec(line.slice(leaderEnd))![0].length;
+  return { prefix: line.slice(0, textStart), leader: line.slice(indent, leaderEnd), text: line.slice(textStart) };
 }
 
 // A word plus the whitespace run that preceded it. Gaps inside an original
@@ -204,8 +213,12 @@ type Chunk = {
 // Reflow [lines] to [textwidth]. Blank lines separate paragraphs and are
 // preserved verbatim; a change of comment leader also starts a new paragraph
 // (a comment does not join with the plain-text line after it).
-export function reflowLines(lines: readonly string[], textwidth: number): string[] {
-  return reflowLinesWithCursor(lines, textwidth, undefined).lines;
+export function reflowLines(
+  lines: readonly string[],
+  textwidth: number,
+  leaders: readonly CommentLeader[]
+): string[] {
+  return reflowLinesWithCursor(lines, textwidth, undefined, leaders).lines;
 }
 
 // Like [reflowLines], additionally mapping [cursor] (a position in the input
@@ -216,7 +229,8 @@ export function reflowLines(lines: readonly string[], textwidth: number): string
 export function reflowLinesWithCursor(
   lines: readonly string[],
   textwidth: number,
-  cursor: { row: number; column: number } | undefined
+  cursor: { row: number; column: number } | undefined,
+  leaders: readonly CommentLeader[]
 ): { lines: string[]; cursor: { row: number; column: number } | undefined } {
   const out: string[] = [];
   let outCursor: { row: number; column: number } | undefined;
@@ -242,7 +256,7 @@ export function reflowLinesWithCursor(
       out.push(line);
       continue;
     }
-    const parsed = parseLine(line);
+    const parsed = parseLine(line, leaders);
     if (chunk !== undefined && parsed.leader !== chunkLeader) flush();
     if (chunk === undefined) {
       chunk = { prefix: parsed.prefix, tokens: [], original: [], firstSourceRow: row };

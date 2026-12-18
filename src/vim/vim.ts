@@ -17,7 +17,7 @@ import { VimEditorCapabilities, insertTextForKey, keepUndoTransactionOpen, norma
 import { InsertRepeatChunk, enterNormalMode, insertText } from "./insert.js";
 import { InsertEdit, applyInsertEdit, walkPosition } from "./native_insert_edit.js";
 import { abandonsEmptyPrompt, initialHandlerState, isEscapeKey, isPromptCancelKey, unhandled } from "./key_handler.js";
-import type { HandleResult, Handler, HandlerEnv, HandlerState, QueuedRunResult } from "./key_handler.js";
+import type { HandleResult, Handler, HandlerEnv, HandlerState, QueuedRunResult, RemapChain } from "./key_handler.js";
 import { KeyExecutor } from "./key_executor.js";
 import { Motion } from "./motion.js";
 import { NormalMode } from "./normal.js";
@@ -31,7 +31,7 @@ import { MacroRecordingStatus, RecordedKey, RecordedSelection, VisualRepeatActio
 import type { PendingSearch } from "./normal/search.js";
 import type { SearchStatus } from "./search.js";
 import { RegisterName, Registers } from "./registers.js";
-import { DebugRemapConflict, createRemaps, debugRemapConflicts, handleKeyOverride as remapKeyOverride, hasRemapStartingWith, pendingRemapInsertText, remapHandler } from "./remap.js";
+import { DebugRemapConflict, createRemaps, debugRemapConflicts, handleKeyOverride as remapKeyOverride, hasRemapStartingWith, isRemapClaim, pendingRemapInsertText, remapAfterPrefix, remapHandler } from "./remap.js";
 import type { Remaps } from "./remap.js";
 import type { VimSystemClipboard } from "./registers.js";
 import { indentRanges } from "./normal/indent.js";
@@ -188,6 +188,10 @@ export { VimGlobalState, VimModelState };
 // Zed: `vim::Vim`. This class is the local main state holder; GPUI
 // entity/window fields are intentionally replaced by the injected
 // `VimEditorCapabilities`.
+// Vim 'maxmapdepth' (default 1000): how deep remap expansions may nest
+// ([KeyToDispatch.remapChain]) before E223.
+const MaxMapDepth = 1000;
+
 export class Vim {
   private session: ModeSession = { mode: "normal" };
   private get modeState(): VimMode {
@@ -210,7 +214,7 @@ export class Vim {
   // itself has no knowledge of that fallback.
   private readonly keyExecutor: KeyExecutor = new KeyExecutor({
     handlersForState: state => this.executorHandlers(state),
-    redispatch: (key, allowRemap) => this.redispatchThroughExecutionContext(key, allowRemap),
+    redispatch: (key, allowRemap, options) => this.redispatchThroughExecutionContext(key, allowRemap, options ?? { alreadyRecorded: false, remapChain: undefined }),
     executeCommand: command => this.executeMappedCommand(command),
     beforeEffect: action => {
       this.effectChangeSnapshots.set(action, {
@@ -399,6 +403,10 @@ export class Vim {
       abandoned. For hosts that take a count typed into Vim for a command of
       their own. */
   clearPending(): void {
+    // Discard the dot-repeat recording the abandoned chord opened, or the next
+    // key would commit it (`2d`) as the last change. Nothing pending means the
+    // recording is a finished change not yet committed (`x`): keep it.
+    if (this.modeState === "normal" && this.isPending()) this.globalState.repeat.cancelCurrent();
     this.clearPendingGrammar({ closeSearchHighlights: false });
     this.keyExecutor.reset(this.modeState);
     this.showcmdKeys.length = 0;
@@ -450,12 +458,18 @@ export class Vim {
   }
 
   handleKey(key: string, { whenEvaluator = alwaysActiveWhenEvaluator }: { whenEvaluator?: WhenEvaluator } = {}): KeyPlan | null {
+    return this.planKey(key, whenEvaluator, true);
+  }
+
+  // [allowRemap] is false for replayed macro/dot-repeat keys
+  // ([replayRecordedKey]).
+  private planKey(key: string, whenEvaluator: WhenEvaluator, allowRemap: boolean): KeyPlan | null {
     key = this.promptAbandonKey(key);
     // The remap-timeout pseudo-key never reaches the grammar ([dispatchTypedKey]
     // intercepts it); it is owned exactly while a remap chord is pending.
     if (key === RemapTimeoutKey) {
       const pendingWhenEvaluator = this.keyExecutor.currentParserState().whenEvaluator;
-      return this.remapIsPending() ? this.keyPlan(key, pendingWhenEvaluator, false, undefined) : null;
+      return this.remapIsPending() ? this.keyPlan(key, pendingWhenEvaluator, false, undefined, allowRemap) : null;
     }
     const override = this.handleKeyOverride(key);
     if (override === false) return null;
@@ -467,16 +481,16 @@ export class Vim {
     this.dispatchWhenEvaluator = whenEvaluator;
     let parsed: PreParsedKey;
     try {
-      parsed = this.keyExecutor.parse(key, true);
+      parsed = this.withRemapChain(this.typedKeyChain(), () => this.keyExecutor.parse(key, allowRemap));
     } finally {
       this.dispatchWhenEvaluator = previousWhenEvaluator;
     }
     const ownership = override === true ? "owned" : this.keyOwnership(key, parsed, whenEvaluator);
     if (ownership === null) return null;
-    return this.keyPlan(key, whenEvaluator, ownership === "passthrough", parsed);
+    return this.keyPlan(key, whenEvaluator, ownership === "passthrough", parsed, allowRemap);
   }
 
-  private keyPlan(key: string, whenEvaluator: WhenEvaluator, passthrough: boolean, preParsed: PreParsedKey | undefined): KeyPlan {
+  private keyPlan(key: string, whenEvaluator: WhenEvaluator, passthrough: boolean, preParsed: PreParsedKey | undefined, allowRemap = true): KeyPlan {
     return {
       passthrough,
       run: async ({
@@ -497,18 +511,18 @@ export class Vim {
             try {
               let parsedAtRun = key === RemapTimeoutKey
                 ? undefined
-                : this.preParsedKeyAtRun(key, whenEvaluator, preParsed);
+                : this.withRemapChain(this.typedKeyChain(), () => this.preParsedKeyAtRun(key, whenEvaluator, preParsed, allowRemap));
               const registerToRead = this.registerReadFromParsed(parsedAtRun);
               if (registerToRead !== undefined) {
                 await this.registers.refreshSystemClipboardRegister(registerToRead.registerName);
                 // Register availability can affect command metadata such as dot
                 // repeatability, so rebuild the pure action against fresh state.
-                parsedAtRun = this.parseKeyAtRun(key, whenEvaluator);
+                parsedAtRun = this.withRemapChain(this.typedKeyChain(), () => this.parseKeyAtRun(key, whenEvaluator, allowRemap));
               }
               const undoTransaction = this.compositeUndoTransaction(parsedAtRun);
               try {
                 this.dispatchTypedKey(key, {
-                  allowRemap: true,
+                  allowRemap,
                   whenEvaluator,
                   passthrough: replay ? false : passthrough,
                   preParsed: parsedAtRun,
@@ -541,11 +555,12 @@ export class Vim {
   private preParsedKeyAtRun(
     key: string,
     whenEvaluator: WhenEvaluator,
-    preParsed: PreParsedKey | undefined
+    preParsed: PreParsedKey | undefined,
+    allowRemap = true
   ): PreParsedKey {
     return preParsed !== undefined && preParsed.generation === this.keyExecutor.currentGeneration()
       ? preParsed
-      : this.parseKeyAtRun(key, whenEvaluator);
+      : this.parseKeyAtRun(key, whenEvaluator, allowRemap);
   }
 
   private parseKeyAtRun(key: string, whenEvaluator: WhenEvaluator, allowRemap = true): PreParsedKey {
@@ -971,7 +986,7 @@ export class Vim {
     return value !== undefined && abandonsEmptyPrompt(key, value) ? "<escape>" : key;
   }
 
-  private dispatchTypedKey(key: string, { allowRemap, whenEvaluator, passthrough = false, preParsed }: { allowRemap: boolean; whenEvaluator: WhenEvaluator; passthrough?: boolean; preParsed?: PreParsedKey }): KeyDispatchResult {
+  private dispatchTypedKey(key: string, { allowRemap, whenEvaluator, passthrough = false, preParsed, alreadyRecorded = false, redispatched = false }: { allowRemap: boolean; whenEvaluator: WhenEvaluator; passthrough?: boolean; preParsed?: PreParsedKey; alreadyRecorded?: boolean; redispatched?: boolean }): KeyDispatchResult {
     // Remap expansions re-enter through [dispatchKey] and bypass this append,
     // so the showcmd buffer shows remapped sequences as physically typed
     // (`x`, not its expansion). This intentionally differs from Vim's
@@ -979,9 +994,24 @@ export class Vim {
     // re-enter through [onKey] and do append: if a replay ends with a command
     // still pending, the chord shows the replayed keys that formed it.
     if (key === RemapTimeoutKey) return this.handleRemapTimeout(whenEvaluator);
+    // A key not re-dispatched from an expansion is at depth 0 (see
+    // [MaxMapDepth]); remember where its macro recording starts.
+    if (!redispatched) {
+      const previous = this.dispatchRemapChain;
+      this.dispatchRemapChain = this.typedKeyChain();
+      try {
+        return this.dispatchTypedKeyNow(key, { allowRemap, whenEvaluator, passthrough, preParsed, alreadyRecorded });
+      } finally {
+        this.dispatchRemapChain = previous;
+      }
+    }
+    return this.dispatchTypedKeyNow(key, { allowRemap, whenEvaluator, passthrough, preParsed, alreadyRecorded });
+  }
+
+  private dispatchTypedKeyNow(key: string, { allowRemap, whenEvaluator, passthrough, preParsed, alreadyRecorded }: { allowRemap: boolean; whenEvaluator: WhenEvaluator; passthrough: boolean; preParsed?: PreParsedKey; alreadyRecorded: boolean }): KeyDispatchResult {
     if (!this.isPending()) this.showcmdKeys.length = 0;
     this.showcmdKeys.push(key);
-    const result = this.routeKeyThroughExecutor(key, { allowRemap, whenEvaluator, passthrough, preParsed });
+    const result = this.routeKeyThroughExecutor(key, { allowRemap, whenEvaluator, passthrough, preParsed, alreadyRecorded });
     if (result === "native") this.showcmdKeys.pop();
     return result;
   }
@@ -1042,7 +1072,7 @@ export class Vim {
   // The migrated visual-mode grammar ([visualModeHandler]); pure, with the live
   // editor/registers and the [VisualMode] selection state injected by
   // [visualRootHandler].
-  private readonly visualGrammar: Handler<void> = visualModeHandler();
+  private readonly visualGrammar: Handler<void> = visualModeHandler((key, state, typedPrefix) => this.remapAfterTypedPrefix(key, state, typedPrefix));
 
   // Root of the visual-mode grammar. It only claims from a clean visual context
   // (no legacy visual subsystem mid-chord; see [isExecutorVisualContext]); other
@@ -1130,7 +1160,58 @@ export class Vim {
   // operators), defined in [normalModeHandler]. It is a pure handler graph;
   // the live editor/registers are injected into the handler state by
   // [normalRootHandler].
-  private readonly normalGrammar: Handler<void> = normalModeHandler();
+  private readonly normalGrammar: Handler<void> = normalModeHandler((key, state, typedPrefix) => this.remapAfterTypedPrefix(key, state, typedPrefix));
+
+  // The grammars' count/register prefix offers the key after it to the live
+  // remaps ([prefixHandler]), as [normalRootHandler] yields at a fresh chord.
+  private remapAfterTypedPrefix(key: string, state: HandlerState, typedPrefix: readonly string[]): HandleResult<void> | undefined {
+    return remapAfterPrefix(this.remaps, this.currentRemapMode(), key, {
+      ...state,
+      mode: this.modeState,
+      whenEvaluator: this.dispatchWhenEvaluator,
+      consumeTypedPrefix: keys => this.unrecordTypedPrefix(keys),
+      remapChain: this.dispatchRemapChain,
+    }, typedPrefix);
+  }
+
+  // [KeyToDispatch.remapChain] of the key being dispatched; depth 0 for a
+  // typed key. It travels with each emitted key, so an expansion that resumes
+  // after an async step still knows its chain.
+  private dispatchRemapChain: RemapChain = { depth: 0, macroStart: 0 };
+
+  // The chain a typed key starts. A typed key is parsed (for its plan) and
+  // dispatched under it, so its expansion's keys carry it.
+  private typedKeyChain(): RemapChain {
+    return { depth: 0, macroStart: this.globalState.macro.recordedLength() };
+  }
+
+  private withRemapChain<T>(chain: RemapChain | undefined, run: () => T): T {
+    const previous = this.dispatchRemapChain;
+    this.dispatchRemapChain = chain ?? previous;
+    try {
+      return run();
+    } finally {
+      this.dispatchRemapChain = previous;
+    }
+  }
+
+  // Stop a runaway recursive mapping: drop the rest of its expansion, and what
+  // it recorded so far, so `.` and the macro keep what they had before it.
+  private abortRecursiveMapping(): void {
+    this.keyExecutor.clearQueuedWork();
+    this.keyExecutor.reset(this.modeState);
+    if (!this.globalState.macro.isReplaying() && !this.globalState.repeat.isReplaying()) {
+      this.globalState.repeat.cancelCurrent();
+      this.globalState.macro.truncateRecording(this.dispatchRemapChain.macroStart);
+    }
+    this.reportCommandStatus({ kind: "error", message: "E223: Recursive mapping" });
+  }
+
+  private unrecordTypedPrefix(keys: readonly string[]): void {
+    if (this.globalState.macro.isReplaying() || this.globalState.repeat.isReplaying()) return;
+    this.globalState.repeat.cancelCurrent();
+    this.globalState.macro.unrecordTrailingKeys(keys);
+  }
 
   // Apply the target mode the executor reports after running a framework action
   // (see [KeyExecutor.onEnterMode]). Only forward transitions the framework can
@@ -1410,6 +1491,7 @@ export class Vim {
         ...state,
         mode: this.modeState,
         whenEvaluator: this.dispatchWhenEvaluator,
+        remapChain: this.dispatchRemapChain,
       };
       return remapHandler(this.remaps, this.currentRemapMode())(key, liveState);
     };
@@ -1420,7 +1502,7 @@ export class Vim {
   // the executor claims is always [handled].
   private routeKeyThroughExecutor(
     key: string,
-    { allowRemap, whenEvaluator, passthrough = false, preParsed }: { allowRemap: boolean; whenEvaluator: WhenEvaluator; passthrough?: boolean; preParsed?: PreParsedKey }
+    { allowRemap, whenEvaluator, passthrough = false, preParsed, alreadyRecorded = false }: { allowRemap: boolean; whenEvaluator: WhenEvaluator; passthrough?: boolean; preParsed?: PreParsedKey; alreadyRecorded?: boolean }
   ): KeyDispatchResult {
     const previousWhenEvaluator = this.dispatchWhenEvaluator;
     this.dispatchWhenEvaluator = whenEvaluator;
@@ -1429,7 +1511,7 @@ export class Vim {
     const modeBefore = this.modeState;
     const temporaryNormalBefore = this.temporaryNormal;
     try {
-      if (this.handleThroughExecutor(key, allowRemap, passthrough, preParsed)) {
+      if (this.handleThroughExecutor(key, allowRemap, passthrough, preParsed, alreadyRecorded)) {
         // A framework command that edited the buffer must update the change list
         // (`g;`/`g,`), mirroring the legacy [dispatchKey] bookkeeping — framework
         // commands never reach [dispatchKey].
@@ -1478,38 +1560,47 @@ export class Vim {
     }
   }
 
-  private redispatchThroughExecutionContext(key: string, allowRemap: boolean): QueuedRunResult<void> {
+  private redispatchThroughExecutionContext(
+    key: string,
+    allowRemap: boolean,
+    { alreadyRecorded, remapChain }: { alreadyRecorded: boolean; remapChain: RemapChain | undefined }
+  ): QueuedRunResult<void> {
     const context = this.activeExecutionContext;
     const clipboard = context?.clipboard;
     if (context === undefined || clipboard === undefined) {
-      this.dispatchThroughPipeline(key, allowRemap);
+      this.withRemapChain(remapChain, () => this.dispatchThroughPipeline(key, allowRemap, alreadyRecorded));
       return;
     }
 
     const whenEvaluator = context.whenEvaluator;
-    let parsed = this.parseKeyAtRun(key, whenEvaluator, allowRemap);
+    const dispatch = (parsed: PreParsedKey): void => {
+      this.dispatchTypedKey(key, { allowRemap, whenEvaluator, preParsed: parsed, alreadyRecorded, redispatched: true });
+    };
+    const parsed = this.withRemapChain(remapChain, () => this.parseKeyAtRun(key, whenEvaluator, allowRemap));
     const registerToRead = this.registerReadFromParsed(parsed);
-    if (registerToRead === undefined) {
-      this.dispatchTypedKey(key, { allowRemap, whenEvaluator, preParsed: parsed });
-      return;
-    }
-    const refresh = this.registers.refreshSystemClipboardRegister(registerToRead.registerName);
+    const refresh = registerToRead === undefined
+      ? undefined
+      : this.registers.refreshSystemClipboardRegister(registerToRead.registerName);
     if (refresh === undefined) {
-      this.dispatchTypedKey(key, { allowRemap, whenEvaluator, preParsed: parsed });
+      this.withRemapChain(remapChain, () => dispatch(parsed));
       return;
     }
-    return refresh.then(() => {
-      parsed = this.parseKeyAtRun(key, whenEvaluator, allowRemap);
-      this.dispatchTypedKey(key, { allowRemap, whenEvaluator, preParsed: parsed });
-    });
+    // The dispatch continues this queued run: its work keeps the run's place
+    // in the queue ([KeyExecutor.continueRun]).
+    return refresh.then(this.keyExecutor.continueRun(() =>
+      this.withRemapChain(remapChain, () => dispatch(this.parseKeyAtRun(key, whenEvaluator, allowRemap)))));
   }
 
   // Re-dispatch keys the executor emits (remap expansions) or replays
   // (ambiguous-conflict suffixes): try the executor first, then the terminal
   // fallback. The when-evaluator is already established by the enclosing
   // top-level dispatch.
-  private dispatchThroughPipeline(key: string, allowRemap: boolean): void {
-    if (this.handleThroughExecutor(key, allowRemap)) return;
+  private dispatchThroughPipeline(key: string, allowRemap: boolean, alreadyRecorded = false): void {
+    if (this.handleThroughExecutor(key, allowRemap, false, undefined, alreadyRecorded)) return;
+    // Drop the stale continuation first, as [routeKeyThroughExecutor] does: an
+    // unhandled key leaves it in place, and a count in it (the `2` of a
+    // `x -> 2Z` expansion) would apply to the next key.
+    this.keyExecutor.reset(this.modeState);
     this.dispatchKey(key);
   }
 
@@ -1518,7 +1609,9 @@ export class Vim {
   // for the keys it handles; a key the executor claims never reaches it, so the
   // recording is mirrored here. Remap keys are excluded: their expansion is
   // re-dispatched and recorded as it flows through this same path.
-  private handleThroughExecutor(key: string, allowRemap: boolean, passthrough = false, preParsed?: PreParsedKey): boolean {
+  // [alreadyRecorded]: a typed count/register a remap replays ahead of its rhs
+  // ([KeyToDispatch.alreadyRecorded]); it runs but is not recorded again.
+  private handleThroughExecutor(key: string, allowRemap: boolean, passthrough = false, preParsed?: PreParsedKey, alreadyRecorded = false): boolean {
     // A key the framework claims in normal context never reaches [dispatchKey],
     // so the per-key recording the legacy dispatcher does (macro + dot-repeat)
     // is mirrored here. Both dot-repeat and macros are keystroke-based: the
@@ -1529,17 +1622,33 @@ export class Vim {
     // would double-record with the expansion's own re-dispatch. At a fresh
     // chord root the remap root handler is live, so any key that starts a
     // mapping is excluded. Mid-chord it only applies while a remap chord is
-    // buffering keys ([remapIsPending]): a pending waiter (the char of
-    // `df<space>`) consumes its key raw — a `<space>` mapping cannot claim it
-    // there, and skipping the recording would drop the char from dot-repeat
-    // and macros.
+    // buffering keys ([remapIsPending]) or when this key's parse is a remap
+    // claim ([isRemapClaim]: the key after a typed count/register, see
+    // [prefixHandler]): a pending waiter (the char of `df<space>`) consumes its
+    // key raw — a `<space>` mapping cannot claim it there, and skipping the
+    // recording would drop the char from dot-repeat and macros.
+    //
+    // Parse first (it is pure) so the decision reads what this key does.
+    // Commit the plan's own evaluation when it is still fresh; re-parse when
+    // the executor state moved since (an earlier key's commit was still queued
+    // when this key was parsed for ownership).
+    const parsed =
+      preParsed !== undefined && preParsed.generation === this.keyExecutor.currentGeneration()
+        ? preParsed
+        : this.keyExecutor.parse(key, allowRemap);
+    // Vim 'maxmapdepth': a mapping that keeps expanding into itself (`nmap x
+    // 2x`) would otherwise loop forever.
+    if (allowRemap && isRemapClaim(parsed.result) && this.dispatchRemapChain.depth >= MaxMapDepth) {
+      this.abortRecursiveMapping();
+      return true;
+    }
     const remapMayClaimKey =
       allowRemap
       && (this.keyExecutor.isPending()
-        ? this.remapIsPending()
+        ? this.remapIsPending() || isRemapClaim(parsed.result)
         : hasRemapStartingWith(this.remaps, this.currentRemapMode(), key, this.dispatchWhenEvaluator));
     const normalContext = this.isExecutorNormalContext() && !remapMayClaimKey;
-    const recordable = normalContext && !this.globalState.repeat.isReplaying();
+    const recordable = normalContext && !this.globalState.repeat.isReplaying() && !alreadyRecorded;
     // Commit any in-flight dot-repeat recording before this framework key,
     // mirroring legacy [dispatchKey]. A framework key never reaches
     // [dispatchKey], so without this a following command (e.g. `99<C-a>` then
@@ -1556,13 +1665,6 @@ export class Vim {
     // insert char" decision must read the parsed result, not a post-commit flag
     // (otherwise `jo` breaking a `jk` remap would re-apply the emitted `o`).
     const remapConflictBefore = this.keyExecutor.pendingConflict() !== undefined;
-    // Commit the plan's own evaluation when it is still fresh; re-parse when
-    // the executor state moved since (an earlier key's commit was still queued
-    // when this key was parsed for ownership).
-    const parsed =
-      preParsed !== undefined && preParsed.generation === this.keyExecutor.currentGeneration()
-        ? preParsed
-        : this.keyExecutor.parse(key, allowRemap);
     const directEffectAction =
       parsed.claimed && parsed.result.type === "run" && parsed.result.action.type === "effect"
         ? parsed.result.action
@@ -1606,7 +1708,9 @@ export class Vim {
     // input, visual-mode keys) are macro-recorded too, like the legacy
     // waiting-input/visual paths, so a recorded `/foo<CR>` or `v3ls...` replays.
     // Dot-repeat recording (below) is normal-context only.
-    if (claimed && isExecutorOwnedNonNormalMode(modeBefore) && !this.globalState.repeat.isReplaying()) {
+    // A key a remap claims is left out, as in normal context: its expansion is
+    // recorded as it re-dispatches.
+    if (claimed && isExecutorOwnedNonNormalMode(modeBefore) && !this.globalState.repeat.isReplaying() && !remapMayClaimKey && !alreadyRecorded) {
       this.recordMacroKey(key);
     }
     if (claimed && recordable) {
@@ -1821,15 +1925,20 @@ export class Vim {
     // the host did not physically type this key, so Vim reproduces typed edits.
     // Awaiting each plan keeps macro/dot order correct across async register reads.
     // Once the root transaction has a fresh snapshot, replay remains synchronous.
+    // They are not remapped: a recording holds a remap's expansion, not the
+    // mapped key ([handleThroughExecutor]), so remapping it again would apply
+    // the mapping twice (`d -> "_d` recorded as `2"_dw` would replay as
+    // `2"_"_dw`).
     if (context === undefined || context.clipboard === undefined || this.registers.hasFreshActiveClipboard()) {
+      const replay = () => this.dispatchTypedKey(this.promptAbandonKey(entry.key), { allowRemap: false, whenEvaluator: alwaysActiveWhenEvaluator });
       if (this.keyExecutor.hasQueuedWork()) {
-        this.keyExecutor.runReentrant(() => this.onKey(entry.key));
+        this.keyExecutor.runReentrant(replay);
       } else {
-        this.onKey(entry.key);
+        replay();
       }
       return;
     }
-    const plan = this.handleKey(entry.key);
+    const plan = this.planKey(entry.key, alwaysActiveWhenEvaluator, false);
     if (plan !== null) return plan.run({ executionContext: context, replay: true });
   }
 

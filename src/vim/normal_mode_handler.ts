@@ -32,6 +32,7 @@ import { replaceEntryHandler } from "./insert_handler.js";
 import { macroControlHandler } from "./macro_handler.js";
 import { searchActionHandler, searchOperandHandler, searchPromptHandler, searchSelectionHandler } from "./search_handler.js";
 import { prefixHandler } from "./prefix_handlers.js";
+import type { RemapAfterPrefix } from "./prefix_handlers.js";
 import {
   OperatorTarget,
   RangeOperator,
@@ -48,8 +49,8 @@ import { TextRange, VimMode, charwiseSelection, comparePositions, selectionHead 
 
 // The full normal-mode grammar: the count/register prefix wrapping the raw
 // grammar (operators + motions).
-export function normalModeHandler(): Handler<void> {
-  return prefixHandler(rawNormalModeHandler());
+export function normalModeHandler(remapAfterPrefix?: RemapAfterPrefix<void>): Handler<void> {
+  return prefixHandler(rawNormalModeHandler(), remapAfterPrefix);
 }
 
 function rawNormalModeHandler(): Handler<void> {

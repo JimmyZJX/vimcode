@@ -21,6 +21,7 @@ import { EditorCommand, registerEditorCommand } from '../../../browser/editorExt
 import { ICodeEditorService } from '../../../browser/services/codeEditorService.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { CursorChangeReason, CursorSelectionStartKind, ICursorSelectionChangedEvent } from '../../../common/cursorEvents.js';
+import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
 import { IModelContentChangedEvent } from '../../../common/textModelEvents.js';
 import type { ITextModel } from '../../../common/model.js';
 import { RemapTimeoutKey, VimCommandMapping, VimConfiguration, VimKeyRemapping, defaultVimHandleKeys, layeredConfigValueFromSources } from '../common/config.js';
@@ -204,7 +205,8 @@ export class VimController extends Disposable {
 		private readonly extensionEnablementService: IGlobalExtensionEnablementService,
 		private readonly notificationService: INotificationService,
 		private readonly logService: ILogService,
-		codeEditorService: ICodeEditorService
+		codeEditorService: ICodeEditorService,
+		languageConfigurationService: ILanguageConfigurationService
 	) {
 		super();
 		// Align the core's character-cell boundaries with the host's own
@@ -217,7 +219,7 @@ export class VimController extends Disposable {
 		// editor's stylesheet (matters for auxiliary windows).
 		this._register(codeEditorService.registerDecorationType('vim-easymotion-label', VimEasyMotionLabelDecorationTypeKey, {}, undefined, editor));
 		this.vimClipboard = new VSCodeVimClipboard(clipboardService);
-		this.vimEditor = new VSCodeVimEditor(editor, this.commandService, message => this.logUndo(message), () => this.yankHighlightOptions());
+		this.vimEditor = new VSCodeVimEditor(editor, this.commandService, languageConfigurationService, message => this.logUndo(message), () => this.yankHighlightOptions());
 		// A background native command (`:w`) completed: selection/content events
 		// were suppressed while it ran ([isExecutingNativeCommand]), so pull one
 		// reconcile — the same path as any external editor change. It is

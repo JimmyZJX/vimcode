@@ -15,6 +15,7 @@ import { bracketChordHandler, ctrlWHandler, nativeKeyHandler, pageHandler, scrol
 import type { FindApplier } from "./normal_mode_handler.js";
 import { configuredTextwidth, convertTargetForKey, digraphWaiter, editorGChordHandler, findHandler, gChordMotion, keyForInput, lineMotionForKey, repeatFindHandler, resolveMotion, restoreVisualSelectionHandler, withStartOfLine } from "./normal_mode_handler.js";
 import { prefixHandler } from "./prefix_handlers.js";
+import type { RemapAfterPrefix } from "./prefix_handlers.js";
 import { commandPromptHandler } from "./command_handler.js";
 import { reportSearchMotionStatus, searchPromptHandler, searchSelectionHandler, visualSearchUnderCursorHandler } from "./search_handler.js";
 import type { VimMode } from "./state.js";
@@ -24,8 +25,8 @@ import type { VisualKeyResult, VisualMode, VisualCommand, VisualModeKind, Visual
 // grammar. Keys the framework declines fall through to the legacy dispatcher
 // during migration; once the grammar is complete a declined key will quit visual
 // and run the normal-mode binding.
-export function visualModeHandler(): Handler<void> {
-  return prefixHandler(rawVisualModeHandler());
+export function visualModeHandler(remapAfterPrefix?: RemapAfterPrefix<void>): Handler<void> {
+  return prefixHandler(rawVisualModeHandler(), remapAfterPrefix);
 }
 
 function rawVisualModeHandler(): Handler<void> {

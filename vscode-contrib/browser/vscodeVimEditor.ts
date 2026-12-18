@@ -9,6 +9,7 @@ import { Position as VSCodePosition } from '../../../common/core/position.js';
 import { IRange, Range } from '../../../common/core/range.js';
 import { Selection } from '../../../common/core/selection.js';
 import { IDecorationOptions, IEditorDecorationsCollection, ScrollType } from '../../../common/editorCommon.js';
+import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
 import { EndOfLinePreference, IIdentifiedSingleEditOperation, IModelDeltaDecoration, ITextModel, InjectedTextCursorStops, PositionAffinity } from '../../../common/model.js';
 import { EditSources } from '../../../common/textModelEditSource.js';
 import { CommonFindController } from '../../find/browser/findController.js';
@@ -122,6 +123,7 @@ export class VSCodeVimEditor implements VimEditorCapabilities {
 	constructor(
 		private readonly editor: ICodeEditor,
 		private readonly commandService: ICommandService,
+		private readonly languageConfigurationService: ILanguageConfigurationService,
 		private readonly logUndo: (message: string) => void = () => undefined,
 		// The controller reads the live configuration; undefined disables the
 		// yank highlight (the default).
@@ -846,6 +848,11 @@ export class VSCodeVimEditor implements VimEditorCapabilities {
 		// auto-detected indentation), so Vim shifts match the editor's own
 		// indent commands.
 		return this.model().getOptions().indentSize;
+	}
+
+	lineCommentToken(row: number): string | undefined {
+		const languageId = this.model().getLanguageIdAtPosition(row + 1, 1);
+		return this.languageConfigurationService.getLanguageConfiguration(languageId).comments?.lineCommentToken;
 	}
 
 	visibleRowRange(): { top: number; bottom: number } | undefined {

@@ -59,7 +59,8 @@ describe("clearPending", () => {
     expect(vim.mode).toBe("visual");
     runKeys(vim, ["l"]);
     // One cell, not three: the count is gone.
-    expect(vim.status.chord).toBe("");
+    const selection = editor.getSelections()[0];
+    expect(selection.type === "charwise" ? selection.cursor : undefined).toEqual({ row: 0, column: 1 });
   });
 
   it("abandons an open : prompt", () => {
@@ -78,6 +79,33 @@ describe("clearPending", () => {
     runKeys(vim, ["w"]);
     expect(editor.getText()).toBe("abc def");
     expect(vim.mode).toBe("normal");
+  });
+
+  it("keeps the last change for dot-repeat", () => {
+    const editor = new InMemoryVimEditor("a\nb\nc\nd\ne");
+    const vim = new Vim(editor);
+    runKeys(vim, ["d", "d", "3"]);
+    vim.clearPending();
+    runKeys(vim, ["j", "."]);
+    expect(editor.getText()).toBe("b\nd\ne");
+  });
+
+  it("keeps the last change after dropping an operator", () => {
+    const editor = new InMemoryVimEditor("abc def ghi");
+    const vim = new Vim(editor);
+    runKeys(vim, ["x", "2", "d"]);
+    vim.clearPending();
+    runKeys(vim, ["w", ".", "w"]);
+    expect(editor.getText()).toBe("bc ef ghi");
+  });
+
+  it("keeps a change that nothing has committed yet", () => {
+    const editor = new InMemoryVimEditor("abc");
+    const vim = new Vim(editor);
+    runKeys(vim, ["x"]);
+    vim.clearPending();
+    runKeys(vim, ["."]);
+    expect(editor.getText()).toBe("c");
   });
 });
 

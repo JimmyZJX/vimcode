@@ -9,6 +9,7 @@
 
 import { VimEditorCapabilities } from "./editor.js";
 import { indentRanges } from "./normal/indent.js";
+import { joinLines } from "./normal/join.js";
 import { HistoryNavigation, PromptHistory, historyNavigationKey } from "./prompt_history.js";
 import { RegisterName, Registers, parseRegisterName } from "./registers.js";
 import { translateVimRegex } from "./search.js";
@@ -822,11 +823,8 @@ function moveToLine(editor: VimEditorCapabilities, row: number): void {
 function joinRange(editor: VimEditorCapabilities, range: LineRange): void {
   const endRow = Math.min(range.endRowInclusive, editor.lineCount() - 1);
   if (endRow <= range.startRow) return;
-  const lines: string[] = [];
-  for (let row = range.startRow; row <= endRow; row++) lines.push(editor.line(row).trim());
-  const text = lines.join(" ") + trailingNewlineForRange(editor, { startRow: range.startRow, endRowInclusive: endRow });
-  const editRange = rangeToFullLines(editor, { startRow: range.startRow, endRowInclusive: endRow });
-  editor.applyEdits([{ range: editRange, text }], [charwiseSelection({ row: range.startRow, column: 0 })]);
+  joinLines(editor, range.startRow, endRow - range.startRow, { insertWhitespace: true });
+  moveToLine(editor, range.startRow);
 }
 
 type DeleteYankCommand = {

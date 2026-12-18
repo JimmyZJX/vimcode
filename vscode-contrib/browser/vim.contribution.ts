@@ -17,6 +17,7 @@ import { EditorContributionInstantiation, ServicesAccessor, registerEditorContri
 import { ICodeEditorService } from '../../../browser/services/codeEditorService.js';
 import { EditorContextKeys } from '../../../common/editorContextKeys.js';
 import { IEditorContribution } from '../../../common/editorCommon.js';
+import { ILanguageConfigurationService } from '../../../common/languages/languageConfigurationRegistry.js';
 import { defaultVimHandleKeys } from '../common/config.js';
 import { VimController, VimEscapeCommandId } from './vimController.js';
 
@@ -463,9 +464,10 @@ class VimContribution extends VimController implements IEditorContribution {
 		@IGlobalExtensionEnablementService extensionEnablementService: IGlobalExtensionEnablementService,
 		@INotificationService notificationService: INotificationService,
 		@ILogService logService: ILogService,
-		@ICodeEditorService codeEditorService: ICodeEditorService
+		@ICodeEditorService codeEditorService: ICodeEditorService,
+		@ILanguageConfigurationService languageConfigurationService: ILanguageConfigurationService
 	) {
-		super(editor, contextKeyService, clipboardService, commandService, configurationService, keybindingService, extensionManagementService, extensionEnablementService, notificationService, logService, codeEditorService);
+		super(editor, contextKeyService, clipboardService, commandService, configurationService, keybindingService, extensionManagementService, extensionEnablementService, notificationService, logService, codeEditorService, languageConfigurationService);
 	}
 }
 

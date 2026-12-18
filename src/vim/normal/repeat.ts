@@ -281,6 +281,31 @@ export class MacroState {
     }
   }
 
+  // Take [keys] back off the end of the recording when they are its last keys
+  // (a typed count a commands-only remap used up; see [Vim.unrecordTypedPrefix]).
+  unrecordTrailingKeys(keys: readonly string[]): void {
+    if (this.recordingRegister === undefined || this.replaying) return;
+    const start = this.currentKeys.length - keys.length;
+    if (start < 0) return;
+    const matches = keys.every((key, index) => {
+      const entry = this.currentKeys[start + index];
+      return entry.kind === "shortcut" && entry.key === key;
+    });
+    if (matches) this.currentKeys.length = start;
+  }
+
+  /** How many keys the active recording holds (0 when not recording). */
+  recordedLength(): number {
+    return this.recordingRegister === undefined ? 0 : this.currentKeys.length;
+  }
+
+  /** Drop what the active recording got after its first [length] keys. */
+  truncateRecording(length: number): void {
+    if (this.recordingRegister !== undefined && !this.replaying && length < this.currentKeys.length) {
+      this.currentKeys.length = length;
+    }
+  }
+
   stopRecording(): { register: string; keys: readonly RecordedKey[] } | undefined {
     const register = this.recordingRegister;
     if (register === undefined) return undefined;
@@ -359,7 +384,15 @@ function advanceNumberedPasteRepeat(keys: readonly RecordedKey[]): readonly Reco
 }
 
 function keysWithCountOverride(keys: readonly RecordedKey[], count: number): readonly RecordedKey[] {
-  const { index: afterPrefix } = consumeCount(keys, 0);
+  const { index: afterCount } = consumeCount(keys, 0);
+  // A register, with its own count after it (`2"a3x`): keep the register,
+  // drop both counts.
+  if (isShortcutKey(keys[afterCount], '"') && keys[afterCount + 1] !== undefined) {
+    const { index: afterRegisterCount } = consumeCount(keys, afterCount + 2);
+    const register = keys.slice(afterCount, afterCount + 2);
+    return [...register, ...keysWithCountOverride(keys.slice(afterRegisterCount), count)];
+  }
+  const afterPrefix = afterCount;
   const firstCommand = keys[afterPrefix];
   const firstCommandKey = recordedKeyText(firstCommand);
   if (firstCommand === undefined || firstCommandKey === undefined) return keys;

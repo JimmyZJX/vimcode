@@ -1,0 +1,43 @@
+{"Exec":{"command":"set comments=:#"}}
+{"Put":{"state":"ˇ# foo\n# bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"# fooˇ bar","mode":"Normal"}}
+{"Put":{"state":"ˇfoo\n# bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"fooˇ # bar","mode":"Normal"}}
+{"Put":{"state":"ˇx = 1 # foo\n# bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"x = 1 # fooˇ bar","mode":"Normal"}}
+{"Put":{"state":"ˇ  # foo\n  # bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"  # fooˇ bar","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n#bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"# fooˇ bar","mode":"Normal"}}
+{"Put":{"state":"ˇ// foo\n// bar"}}
+{"Key":"shift-j"}
+{"Get":{"state":"// fooˇ // bar","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n#\n# bar"}}
+{"Key":"3"}
+{"Key":"shift-j"}
+{"Get":{"state":"# fooˇ bar","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n\n# bar"}}
+{"Key":"3"}
+{"Key":"shift-j"}
+{"Get":{"state":"# fooˇ # bar","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n#"}}
+{"Key":"shift-j"}
+{"Get":{"state":"# foˇo","mode":"Normal"}}
+{"Put":{"state":"ˇfoo\n"}}
+{"Key":"shift-j"}
+{"Get":{"state":"foˇo","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n# bar\n# baz"}}
+{"Key":"shift-v"}
+{"Key":"j"}
+{"Key":"j"}
+{"Key":"shift-j"}
+{"Get":{"state":"# foo barˇ baz","mode":"Normal"}}
+{"Put":{"state":"ˇ# foo\n  # bar"}}
+{"Key":"g"}
+{"Key":"shift-j"}
+{"Get":{"state":"# fooˇ bar","mode":"Normal"}}

@@ -38,6 +38,7 @@ export function simulateFixture(fixture: EnabledNeovimFixture): SharedState {
   const registers: Record<string, string> = {};
   const viewportOptions: { lines?: number; scrolloff?: number } = {};
   let indentWidth: number | undefined;
+  let lineCommentToken: string | undefined;
 
   let step = 0;
   let currentScenario: string[] = [];
@@ -51,6 +52,7 @@ export function simulateFixture(fixture: EnabledNeovimFixture): SharedState {
         ({ editor, vim } = editorFromMarkedText(entry.Put.state, configurationForFixture(fixture.testCaseId)));
         editor.configureViewportForTest(viewportOptions);
         if (indentWidth !== undefined) editor.configureIndentWidthForTest(indentWidth);
+        editor.configureLineCommentTokenForTest(lineCommentToken);
       } else {
         resetEditorFromMarkedText(editor, vim, entry.Put.state);
       }
@@ -92,6 +94,13 @@ export function simulateFixture(fixture: EnabledNeovimFixture): SharedState {
       // Some Zed fixtures set filetype or other Neovim-local state. The current
       // model-buffer harness ignores those unless a fixture explicitly needs a
       // language-aware capability.
+      // `set comments=:X` feeds the line-comment capability (a filetype's
+      // 'comments' = the host language's line comment).
+      const comments = /^set comments=:(\S+)$/.exec(entry.Exec.command);
+      if (comments !== null) {
+        lineCommentToken = comments[1];
+        editor?.configureLineCommentTokenForTest(lineCommentToken);
+      }
     } else if ("ReadRegister" in entry) {
       const currentVim = requireVim(vim, fixture.testCaseId);
       const registerName = parseRegisterName(entry.ReadRegister.name);

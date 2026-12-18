@@ -246,6 +246,10 @@ export interface VimEditorCapabilities {
       indent size, so `>>`/`<<`/`:>` shift like the editor's own indent
       commands. */
   indentWidth(): number;
+  /** The line-comment token of the language at [row] (VSCode's language
+      configuration `comments.lineComment`), undefined when it has none. Hosts
+      without languages may omit it. */
+  lineCommentToken?(row: number): string | undefined;
 
   // Zed: `normal::search` integrates with `BufferSearchBar` so search motions,
   // highlights, and find-widget state share one source of truth. Locally, the
@@ -356,6 +360,7 @@ export class InMemoryVimEditor implements VimEditorCapabilities {
   private viewportScrolloff = 0;
   private viewportTopRow = 0;
   private rulers: readonly number[] = [];
+  private lineCommentTokenValue: string | undefined;
   private readonlyForTest = false;
   public readonly nativeCommands: {
     command: string;
@@ -974,6 +979,15 @@ export class InMemoryVimEditor implements VimEditorCapabilities {
   // Test-only stand-in for VSCode's `editor.rulers`.
   configureRulersForTest(rulers: readonly number[]): void {
     this.rulers = rulers;
+  }
+
+  lineCommentToken(): string | undefined {
+    return this.lineCommentTokenValue;
+  }
+
+  // Test-only stand-in for the host language's line comment.
+  configureLineCommentTokenForTest(token: string | undefined): void {
+    this.lineCommentTokenValue = token;
   }
 
   private viewportHeight(): number | undefined {

@@ -42,6 +42,17 @@ export type HandlerState = {
   // one). Set by [prefixHandler] when it applies a count into [repeat].
   hasCount?: boolean;
   remapKeys: readonly string[];
+  // The count/register keys typed so far for this command, in typing order
+  // (`2`, `"`, `a`, `3` for `2"a3`). Kept by [prefixHandler] so a remap that
+  // claims the next key can replay them ahead of its rhs.
+  typedPrefix?: readonly string[];
+  // A remap that runs commands only uses up a typed count/register (see
+  // [remapAfterPrefix] in remap.ts): the owner takes the already-recorded
+  // prefix keys back out of the macro and dot-repeat recordings.
+  consumeTypedPrefix?: (typedPrefix: readonly string[]) => void;
+  // [KeyToDispatch.remapChain] of the key being handled (depth 0 for a typed
+  // key), injected live into the remap layer so its expansion is one deeper.
+  remapChain?: RemapChain;
   editor?: VimEditorCapabilities;
   registers?: Registers;
   marks?: MarkState;
@@ -144,9 +155,21 @@ export function cloneHandlerState(state: HandlerState): HandlerState {
   return { ...state };
 }
 
+// The remap expansion chain a key belongs to ('maxmapdepth'): how deep it is
+// (1 for a typed key's expansion, 2 for a key of an expansion within it, ...),
+// and the macro recording's length when the chain's typed key arrived, so a
+// runaway chain can be taken back out of the macro (E223).
+export type RemapChain = { depth: number; macroStart: number };
+
 export type KeyToDispatch = {
   key: string;
   allowRemap: boolean;
+  // A key the user typed (and macro/dot-repeat recorded then) that a remap
+  // replays ahead of its rhs, e.g. the `2` of `2x` with `x` mapped. Recording
+  // it again would double it.
+  alreadyRecorded?: boolean;
+  // The expansion chain of a remap's emitted key.
+  remapChain?: RemapChain;
 };
 
 export type QueuedRunResult<T> = T | Promise<T>;
@@ -215,10 +238,11 @@ export type EffectAction<T> = {
   resolveMode?: () => VimMode;
 } & EffectMeta;
 
+// [fromRemap] marks a user remap's expansion (see [isRemapClaim] in remap.ts).
 type VoidKeyAction =
-  | { type: "keys"; mode: VimMode; keys: readonly KeyToDispatch[] }
-  | { type: "commands"; mode: VimMode; commands: readonly VimCommandMapping[] }
-  | { type: "sequence"; mode: VimMode; actions: readonly KeyAction<void>[] };
+  | { type: "keys"; mode: VimMode; keys: readonly KeyToDispatch[]; fromRemap?: boolean }
+  | { type: "commands"; mode: VimMode; commands: readonly VimCommandMapping[]; fromRemap?: boolean }
+  | { type: "sequence"; mode: VimMode; actions: readonly KeyAction<void>[]; fromRemap?: boolean };
 
 export type KeyAction<T> = EffectAction<T> | (T extends void ? VoidKeyAction : never);
 
