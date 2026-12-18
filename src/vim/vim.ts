@@ -1081,6 +1081,12 @@ export class Vim {
     return (key, state) => {
       if (!this.isExecutorVisualContext()) return unhandled();
       if (this.startsEasyMotion(key)) return unhandled();
+      // Yield to a higher-priority remap, as [normalRootHandler] does: a
+      // mapping on a key that also starts a built-in chord (`a`, `i`, `g`)
+      // applies at once instead of waiting out an ambiguity with that chord.
+      if (state.allowRemap && hasRemapStartingWith(this.remaps, this.currentRemapMode(), key, this.dispatchWhenEvaluator)) {
+        return unhandled();
+      }
       const liveState: HandlerState = {
         ...state,
         mode: this.modeState,

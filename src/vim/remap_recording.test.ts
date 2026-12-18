@@ -37,6 +37,14 @@ describe("remap expansions", () => {
     expect(editor.getText()).toBe("3\nl4\nl5\nl6");
   });
 
+  it("apply a visual-mode mapping at once on a key that starts a built-in chord", () => {
+    const editor = new InMemoryVimEditor("aa bb cc\ndd ee ff");
+    const vim = new Vim(editor, { visualModeKeyBindingsNonRecursive: [{ before: ["a"], after: ["j"] }] });
+    runKeys(vim, ["q", "q", "v", "a", "w", "d", "q"]);
+    expect(editor.getText()).toBe("e ff");
+    expect(vim.readRegister("q")).toBe("vjwd");
+  });
+
   it("run a nested expansion before the rest of the outer rhs", () => {
     const editor = new InMemoryVimEditor("abc\ndef\nghi");
     const vim = new Vim(editor, {
