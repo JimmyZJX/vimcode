@@ -266,6 +266,7 @@ export class KeyExecutor {
       then drain only the effects produced by that key. */
   runReentrant(run: () => void): void {
     const suspended = this.effectQueue.splice(0);
+    const epoch = this.queueEpoch;
     const anchor = this.anchor;
     this.anchor = undefined;
     try {
@@ -273,7 +274,8 @@ export class KeyExecutor {
       this.drainReentrantEffects();
     } finally {
       this.anchor = anchor;
-      this.effectQueue.unshift(...suspended);
+      // [clearQueuedWork] inside the key drops the suspended work as well.
+      if (this.queueEpoch === epoch) this.effectQueue.unshift(...suspended);
     }
   }
 
@@ -362,13 +364,14 @@ export class KeyExecutor {
       resolveIdle: this.resolveIdle,
       rejectIdle: this.rejectIdle,
     };
+    const epoch = this.queueEpoch;
     this.draining = false;
     this.idle = Promise.resolve();
     this.resolveIdle = undefined;
     this.rejectIdle = undefined;
     const restore = () => {
       this.effectQueue.length = 0;
-      this.effectQueue.push(...suspended.queue);
+      if (this.queueEpoch === epoch) this.effectQueue.push(...suspended.queue);
       this.draining = suspended.draining;
       this.idle = suspended.idle;
       this.resolveIdle = suspended.resolveIdle;

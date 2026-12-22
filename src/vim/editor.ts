@@ -260,7 +260,7 @@ export interface VimEditorCapabilities {
       jump to a file mark set in another document. The host switches documents
       after this returns, not during the call, and holds the keys typed
       meanwhile itself. Keys that follow the jump in a macro, a mapping or
-      `:normal` do not wait: they run in the current document. */
+      `:normal` are dropped: they would run in the current document. */
   openDocument?(document: string, position: Position, options: { line: boolean }): void;
 
   // Zed: `normal::search` integrates with `BufferSearchBar` so search motions,

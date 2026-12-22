@@ -294,12 +294,7 @@ export class VimController extends Disposable {
 		const nested = this.vim.isAwaitingMappedCommand();
 		const runRemap = async () => {
 			await this.withClipboardTransaction({ nested }, clipboard => this.vim.executeExternalRemap(remap, clipboard));
-			if (!this.vim.status.pending) {
-				this.vimEditor.revealPrimaryCursorIfOutsideViewport();
-				this.syncEditorState();
-			} else {
-				this.syncStatus();
-			}
+			await this.settleVimJob();
 		};
 		// A native command from a remap's `commands` (a nested `vimcode.remap`,
 		// or one run by `runCommands`) is calling back while that remap's key
@@ -765,7 +760,15 @@ export class VimController extends Disposable {
 
 	private async runVimKeyPlan(keyPlan: KeyPlan): Promise<void> {
 		await this.withClipboardTransaction({ nested: false }, clipboard => keyPlan.run({ clipboard }));
-		if (await this.vimEditor.waitForNativeSelectionSync()) {
+		await this.settleVimJob();
+	}
+
+	// The end of a key's or a remap's job: wait for the native commands it
+	// started that move the cursor or switch documents, then reconcile.
+	private async settleVimJob(): Promise<void> {
+		// The command may have left the editor without a model (`gt` onto a
+		// tab that is not a text editor).
+		if (await this.vimEditor.waitForNativeSelectionSync() && this.hasModel()) {
 			this.vimEditor.invalidateCachedSelections();
 			// Same policy as [handleCursorSelectionChanged]: while insert/replace
 			// mode intentionally lets VSCode own the cursor, the native selection
@@ -847,7 +850,9 @@ export class VimController extends Disposable {
 	}
 
 	private handleEditorModelChanged(): void {
-		if (!this.enabled || this.vimEditor.isExecutingNativeCommand?.()) return;
+		// Not skipped while a native command runs: the command may be what
+		// switched models (`gt`), and the new model's state must attach.
+		if (!this.enabled) return;
 		this.pendingUndoRedoContentSync = false;
 		this.vimEditor.flushUndoTransaction();
 		this.vimEditor.detachFromModel();

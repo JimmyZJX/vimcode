@@ -27,7 +27,7 @@ import { insertModeHandler, replaceModeHandler } from "./insert_handler.js";
 import { searchModeHandler } from "./search_handler.js";
 import { visualModeHandler } from "./visual_handler.js";
 import { RangeOperator, applyOperatorToTarget } from "./operator_target.js";
-import { Marks } from "./normal/mark.js";
+import { FileMark, Marks } from "./normal/mark.js";
 import { MacroRecordingStatus, RecordedKey, RecordedSelection, VisualRepeatAction } from "./normal/repeat.js";
 import type { PendingSearch } from "./normal/search.js";
 import type { SearchStatus } from "./search.js";
@@ -123,6 +123,9 @@ export type EditorSyncResult = {
 // re-parses against the fresh state (see [KeyExecutor.currentGeneration]).
 type PreParsedKey = { result: HandleResult<void>; claimed: boolean; generation: number };
 
+// A document and its content version ([VimEditorCapabilities.documentVersion]).
+type DocumentStamp = { document: string | undefined; version: number };
+
 type VimExecutionContext = {
   clipboard: VimSystemClipboard | undefined;
   whenEvaluator: WhenEvaluator;
@@ -203,6 +206,26 @@ export class Vim {
   private get marks(): Marks {
     return new Marks(this.modelState.marks, this.globalState.fileMarks);
   }
+  // Counts jumps to another document. The host switches documents after the
+  // key's job ([VimEditorCapabilities.openDocument]), so what a macro, a
+  // mapping or `:normal` would feed after the jump is dropped: it would run
+  // in this document.
+  private documentJumps = 0;
+
+  private openDocument(mark: FileMark, options: { line: boolean }): void {
+    if (this.editor.openDocument === undefined) return;
+    this.editor.openDocument(mark.document, mark.position, options);
+    this.documentJumps++;
+    this.keyExecutor.clearQueuedWork();
+    // A `ctrl-o` excursion ends in normal mode: back in insert, text typed
+    // while the host switches documents would go into this one.
+    this.temporaryNormal = false;
+  }
+
+  private watchDocumentJumps(): () => boolean {
+    const jumps = this.documentJumps;
+    return () => this.documentJumps !== jumps;
+  }
   private handlerState: HandlerState = { ...initialHandlerState };
   // Vim 'showcmd': the literal keys typed for the in-flight pending command,
   // used only for the status chord display. The buffer is never cleared
@@ -222,7 +245,7 @@ export class Vim {
     executeCommand: command => this.executeMappedCommand(command),
     beforeEffect: action => {
       this.effectChangeSnapshots.set(action, {
-        version: this.editor.documentVersion(),
+        ...this.documentStamp(),
         mode: this.modeState,
       });
       const registerToRead = action.registerToRead;
@@ -232,7 +255,7 @@ export class Vim {
     },
     afterEffect: action => {
       const snapshot = this.effectChangeSnapshots.get(action);
-      if (snapshot !== undefined && this.editor.documentVersion() !== snapshot.version) {
+      if (snapshot !== undefined && this.editedSince(snapshot)) {
         this.modelState.changeList.record(this.editor, { insertMode: snapshot.mode === "insert" });
         this.lastEffectRecordedChangeVersion = this.editor.documentVersion();
       }
@@ -247,8 +270,19 @@ export class Vim {
   // command callback.
   private dispatchWhenEvaluator: WhenEvaluator = alwaysActiveWhenEvaluator;
   private activeExecutionContext: VimExecutionContext | undefined;
-  private readonly effectChangeSnapshots = new WeakMap<object, { version: number; mode: VimMode }>();
+  private readonly effectChangeSnapshots = new WeakMap<object, DocumentStamp & { mode: VimMode }>();
   private lastEffectRecordedChangeVersion: number | undefined;
+
+  private documentStamp(): DocumentStamp {
+    return { document: this.editor.documentId?.(), version: this.editor.documentVersion() };
+  }
+
+  // Whether the document attached at [stamp] has been edited since. A command
+  // that switched documents (`gt`, `:q`) edited neither, and the host may not
+  // have attached the next one yet.
+  private editedSince(stamp: DocumentStamp): boolean {
+    return this.editor.documentId?.() === stamp.document && this.editor.documentVersion() !== stamp.version;
+  }
   // Convenience views of the [session] payloads (see [ModeSession]): defined
   // exactly while the corresponding prompt mode is active, by construction.
   private get searchOriginMode(): VimMode | undefined {
@@ -326,6 +360,12 @@ export class Vim {
   attachModelState(modelState: VimModelState): void {
     if (this.modelState === modelState) return;
     this.clearPendingForModelSwitch();
+    // Vim leaves Visual mode when the window shows another buffer; the
+    // selection belonged to the old one.
+    if (this.isVisualMode()) {
+      this.visualMode.clearState();
+      this.setMode("normal");
+    }
     this.modelState = modelState;
   }
 
@@ -683,26 +723,29 @@ export class Vim {
     // selection changed behind Vim's back; act on what the user sees.
     this.adoptExternalSelectionChange();
     if (clipboard === undefined) {
+      const jumped = this.watchDocumentJumps();
       for (const key of mapping.after ?? []) {
+        if (jumped()) break;
         this.routeKeyThroughExecutor(normalizeKey(key, this.configuration.leader), {
           allowRemap: true,
           whenEvaluator: alwaysActiveWhenEvaluator,
         });
       }
       return finishQueued(
-        this.executeMappedCommandsInOrder(mapping.commands ?? []),
+        this.executeMappedCommandsInOrder(mapping.commands ?? [], jumped),
         () => this.ensureNormalModeForReadonlyDocument()
       );
     }
     return this.executeExternalRemapWithClipboard(mapping, clipboard);
   }
 
-  /** Run [commands] one after another, waiting for each asynchronous one. */
-  private executeMappedCommandsInOrder(commands: readonly VimCommandMapping[], index = 0): QueuedRunResult<void> {
-    for (let next = index; next < commands.length; next++) {
+  /** Run [commands] one after another, waiting for each asynchronous one,
+      until [stop]. */
+  private executeMappedCommandsInOrder(commands: readonly VimCommandMapping[], stop: () => boolean, index = 0): QueuedRunResult<void> {
+    for (let next = index; next < commands.length && !stop(); next++) {
       const result = this.executeMappedCommand(commands[next]);
       if (result !== undefined && typeof (result as Promise<void>).then === "function") {
-        return Promise.resolve(result).then(() => this.executeMappedCommandsInOrder(commands, next + 1));
+        return Promise.resolve(result).then(() => this.executeMappedCommandsInOrder(commands, stop, next + 1));
       }
     }
   }
@@ -729,12 +772,17 @@ export class Vim {
         if (synced !== undefined) await synced;
         const previousContext = this.activeExecutionContext;
         this.activeExecutionContext = context;
+        const jumped = this.watchDocumentJumps();
         try {
           for (const key of mapping.after ?? []) {
+            if (jumped()) break;
             const plan = this.handleKey(normalizeKey(key, this.configuration.leader));
             if (plan !== null) await plan.run({ executionContext: context, replay: true });
           }
-          for (const command of mapping.commands ?? []) await this.executeMappedCommand(command);
+          for (const command of mapping.commands ?? []) {
+            if (jumped()) break;
+            await this.executeMappedCommand(command);
+          }
           await this.keyExecutor.whenIdle();
           await this.drainPendingReplays(context);
           this.ensureNormalModeForReadonlyDocument();
@@ -1470,6 +1518,7 @@ export class Vim {
         requestDotReplay: (count, register) => {
           this.pendingDotReplay = { count, register };
         },
+        openDocument: (mark, options) => this.openDocument(mark, options),
         // The `d/`/`c/`/`y/` search-operand waiter clones this state and
         // reports its swallowed keys through it.
         reportSwallowedPromptKey: swallowedKey => this.reportSwallowedPromptKey(swallowedKey),
@@ -1516,7 +1565,7 @@ export class Vim {
   ): KeyDispatchResult {
     const previousWhenEvaluator = this.dispatchWhenEvaluator;
     this.dispatchWhenEvaluator = whenEvaluator;
-    const versionBefore = this.editor.documentVersion();
+    const documentBefore = this.documentStamp();
     this.lastEffectRecordedChangeVersion = undefined;
     const modeBefore = this.modeState;
     const temporaryNormalBefore = this.temporaryNormal;
@@ -1526,7 +1575,7 @@ export class Vim {
         // (`g;`/`g,`), mirroring the legacy [dispatchKey] bookkeeping — framework
         // commands never reach [dispatchKey].
         if (
-          this.editor.documentVersion() !== versionBefore
+          this.editedSince(documentBefore)
           && this.lastEffectRecordedChangeVersion !== this.editor.documentVersion()
         ) {
           this.modelState.changeList.record(this.editor, { insertMode: modeBefore === "insert" });
@@ -1875,8 +1924,9 @@ export class Vim {
     const pending = this.pendingMacroReplay;
     if (pending === undefined) return;
     this.pendingMacroReplay = undefined;
+    const jumped = this.watchDocumentJumps();
     return this.replayAsOneUndoUnit(() => {
-      const runKey = (entry: RecordedKey) => this.replayRecordedKey(entry, context);
+      const runKey = (entry: RecordedKey) => jumped() ? undefined : this.replayRecordedKey(entry, context);
       return pending.register === undefined
         ? this.globalState.macro.replayLast(pending.count, runKey)
         : this.globalState.macro.replayRegisterKey(pending.register, pending.count, runKey, count =>
@@ -1891,7 +1941,8 @@ export class Vim {
       this.reportCommandStatus({ kind: "error", message: "E30: No previous command line" });
       return;
     }
-    for (let index = 0; index < count; index++) {
+    const jumped = this.watchDocumentJumps();
+    for (let index = 0; index < count && !jumped(); index++) {
       executeCommand(this.editor, command, this.commandOptions());
     }
   }
@@ -2366,10 +2417,10 @@ export class Vim {
   }
 
   private executeMappedCommand(command: NormalizedRemapping["commands"][number]): QueuedRunResult<void> {
-    const versionBefore = this.editor.documentVersion();
+    const documentBefore = this.documentStamp();
     const modeBefore = this.modeState;
     const finish = () => {
-      if (this.editor.documentVersion() !== versionBefore) {
+      if (this.editedSince(documentBefore)) {
         this.modelState.changeList.record(this.editor, { insertMode: modeBefore === "insert" });
       }
       this.finishTemporaryNormalCommand();
@@ -2480,8 +2531,9 @@ export class Vim {
   // The execution context shared by every ex-command entry point
   // ([executeCommand], [substitutePreviews], [commandRegisterToRead]).
   private commandOptions(): CommandOptions {
+    const jumped = this.watchDocumentJumps();
     return {
-      runNormalKeys: (keys, range) => this.runNormalKeysForCommand(keys, range),
+      runNormalKeys: (keys, range) => this.runNormalKeysForCommand(keys, range, jumped),
       exOptions: this.globalState.exOptions,
       markLine: (name: string) => this.marks.position(this.editor, name)?.row,
       registers: this.registers,
@@ -2493,12 +2545,13 @@ export class Vim {
     };
   }
 
-  private runNormalKeysForCommand(keys: readonly string[], range: LineRange | undefined): void {
+  private runNormalKeysForCommand(keys: readonly string[], range: LineRange | undefined, jumped: () => boolean): void {
     const currentRow = selectionHead(this.editor.getSelections()[0]).row;
     const target = range ?? { startRow: currentRow, endRowInclusive: currentRow };
-    for (let row = target.startRow; row <= target.endRowInclusive; row++) {
+    for (let row = target.startRow; row <= target.endRowInclusive && !jumped(); row++) {
       this.editor.setSelections([{ type: "charwise", anchor: { row, column: 0 }, head: { row, column: 0 } }]);
       for (const key of keys) {
+        if (jumped()) break;
         this.onKey(key);
         this.keyExecutor.drainReentrantEffects();
       }

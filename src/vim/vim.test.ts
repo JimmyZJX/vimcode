@@ -455,6 +455,70 @@ describe("Zed-inspired Vim core smoke tests", () => {
     expect(head(editor)).toEqual({ row: 0, column: 0 });
   });
 
+  it("leaves visual mode when another document attaches", () => {
+    const editor = new InMemoryVimEditor("one\ntwo\nthree");
+    const vim = new Vim(editor, {}, undefined, new VimModelState());
+
+    runKeys(vim, ["V", "j"]);
+    vim.attachModelState(new VimModelState());
+    runKeys(vim, ["d"]);
+    expect(editor.getText()).toBe("one\ntwo\nthree");
+    expect(vim.status).toMatchObject({ mode: "normal", pending: true });
+  });
+
+  it("records no change for a key that switches documents", async () => {
+    // The host shows no document until the next one attaches.
+    class SwitchingEditor extends InMemoryVimEditor {
+      document: string | undefined = "a";
+      override documentVersion(): number {
+        if (this.document === undefined) throw new Error("no document");
+        return super.documentVersion() + this.document.length;
+      }
+    }
+    const editor = new SwitchingEditor("one\ntwo");
+    editor.documentId = () => editor.document;
+    let next: string | undefined;
+    for (const command of ["workbench.action.nextEditorInGroup", "workbench.action.closeActiveEditor"]) {
+      editor.nativeCommandHandlers.set(command, () => {
+        editor.document = next;
+      });
+    }
+    const vim = new Vim(editor, {
+      normalModeKeyBindings: [
+        { before: ["Q"], after: ["g", "t"] },
+        { before: ["Z"], commands: ["workbench.action.nextEditorInGroup"] },
+      ],
+    });
+    const feed = async (keys: readonly string[]) => {
+      for (const key of keys) await vim.handleKey(key)?.run();
+    };
+
+    for (const keys of [["g", "t"], [":", "q", "enter"], ["Q"], ["Z"]]) {
+      for (next of [undefined, "another"]) {
+        editor.document = "a";
+        await feed(["g", "g", "j", ...keys]);
+        expect(vim.status).toMatchObject({ mode: "normal", pending: false });
+        editor.document = "a";
+        await feed(["g", "g", "g", ";"]);
+        expect([keys, next, head(editor)]).toEqual([keys, next, { row: 0, column: 0 }]);
+      }
+    }
+  });
+
+  it("jumps to the last line when a mark's line is gone", () => {
+    class StrictEditor extends InMemoryVimEditor {
+      override line(row: number): string {
+        if (row >= this.lineCount()) throw new Error(`no line ${row}`);
+        return super.line(row);
+      }
+    }
+    const editor = new StrictEditor("one\ntwo\n  three");
+    const vim = new Vim(editor);
+
+    runKeys(vim, ["G", "m", "a", "g", "g", "d", "j", "$", "'", "a"]);
+    expect(head(editor)).toEqual({ row: 0, column: 2 });
+  });
+
   function twoDocuments({ secondNamed }: { secondNamed: boolean }) {
     const globalState = new VimGlobalState();
     const first = new InMemoryVimEditor("one\n  two");
@@ -506,6 +570,52 @@ describe("Zed-inspired Vim core smoke tests", () => {
     expect(head(second)).toEqual({ row: 1, column: 1 });
     runKeys(firstVim, ["`", "A"]);
     expect(head(first)).toEqual({ row: 1, column: 0 });
+  });
+
+  it("drops the keys fed after a jump to another document", async () => {
+    const { second, opened, firstVim, secondVim } = twoDocuments({ secondNamed: true });
+    const jumpThenDelete = ["`", "A", "x"];
+    secondVim.setConfiguration({
+      normalModeKeyBindings: [
+        { before: ["Z"], after: jumpThenDelete, commands: ["undo"] },
+        { before: ["Y"], after: ["@", "q", "x"] },
+        { before: ["X"], commands: ["jump"] },
+        { before: ["W"], after: ["X", "x"] },
+      ],
+    });
+    second.nativeCommandHandlers.set("jump", async () => {
+      await secondVim.executeExternalRemap({ after: ["`", "A"] });
+    });
+    runKeys(firstVim, ["m", "A"]);
+    runKeys(secondVim, ["q", "q", ...jumpThenDelete, "q", "u"]);
+    opened.length = 0;
+
+    const feeds: (() => void | Promise<void>)[] = [
+      () => runKeys(secondVim, ["@", "q"]),
+      () => runKeys(secondVim, ["2", "@", "q"]),
+      () => runKeys(secondVim, ["Z"]),
+      () => runKeys(secondVim, ["Y"]),
+      () => runKeys(secondVim, exKeys("%normal `Ax")),
+      () => runKeys(secondVim, ["3", "@", ":"]),
+      () => secondVim.handleKey("W")?.run(),
+      () => secondVim.executeExternalRemap({ after: jumpThenDelete, commands: ["undo"] }),
+      () => secondVim.executeExternalRemap({ after: jumpThenDelete, commands: ["undo"] }, new FakeAsyncClipboard("")),
+      () => secondVim.executeExternalRemap({ commands: [":normal `A", ":d"] }),
+      () => secondVim.executeExternalRemap({ commands: [":normal `A", ":d"] }, new FakeAsyncClipboard("")),
+    ];
+    for (const [index, feed] of feeds.entries()) {
+      await feed();
+      expect({ index, text: second.getText(), jumps: opened.length }).toEqual({ index, text: "three\nfour", jumps: index + 1 });
+    }
+    expect(second.nativeCommands.map(({ command }) => command)).toEqual(["jump"]);
+  });
+
+  it("ends a ctrl-o excursion in normal mode at a jump to another document", () => {
+    const { opened, firstVim, secondVim } = twoDocuments({ secondNamed: true });
+    runKeys(firstVim, ["m", "A"]);
+
+    runKeys(secondVim, ["i", "ctrl-o", "`", "A"]);
+    expect({ jumps: opened.length, mode: secondVim.status.mode }).toEqual({ jumps: 1, mode: "normal" });
   });
 
   it("lets handleKeys force Ctrl key handling", () => {
@@ -2381,7 +2491,7 @@ describe("Zed-inspired Vim core smoke tests", () => {
     const editor = new InMemoryVimEditor("one\ntwo\nthree\nfour\nfive");
     const vim = new Vim(editor);
     runKeys(vim, ["j", "m", "a", "k", "d", "'", "a", "j", "m", "a", "k", "."]);
-    expect(editor.getText()).toBe("three\nfour\nfive");
+    expect(editor.getText()).toBe("five");
   });
 
   it("deletes inner single-quote and backtick objects", () => {
@@ -2406,9 +2516,8 @@ describe("Zed-inspired Vim core smoke tests", () => {
 
     runKeys(vim, ["j", "m", "a", "k", "d", "'", "a"]);
     // The jump binding still wins over the quote object when an edit operator
-    // is pending without an object selector. (Full linewise `d'` semantics are
-    // a separate known gap; this locks in the current motion behavior.)
-    expect(editor.getText()).toBe("two\nthree");
+    // is pending without an object selector.
+    expect(editor.getText()).toBe("three");
   });
 
   it("applies counts before an operator", () => {

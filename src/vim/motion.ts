@@ -225,17 +225,16 @@ function wrappingRight(editor: VimEditorCapabilities, pos: Position): Position {
 }
 
 function firstNonWhitespace(editor: VimEditorCapabilities, row: number): Position {
-  return { row, column: firstNonWhitespaceColumn(editor.line(row)) };
+  // Vim `beginline(BL_WHITE | BL_FIX)`: blanks are spaces and tabs, and on a
+  // line of only blanks the cursor stops on the last one.
+  const line = editor.line(row);
+  const first = line.search(/[^ \t]/);
+  return { row, column: first < 0 ? Math.max(0, line.length - 1) : first };
 }
 
 export function firstNonWhitespaceColumn(line: string): number {
   const first = line.search(/\S/);
   return first < 0 ? 0 : first;
-}
-
-function firstNonWhitespaceOrCurrent(editor: VimEditorCapabilities, current: Position): Position {
-  const line = editor.line(current.row);
-  return line.search(/\S/) < 0 ? current : firstNonWhitespace(editor, current.row);
 }
 
 function lastNonWhitespace(editor: VimEditorCapabilities, row: number): Position {
@@ -393,7 +392,6 @@ export function applyMotionOnce(
     case "startOfLine":
       return { row: clipped.row, column: 0 };
     case "firstNonWhitespace":
-      return firstNonWhitespaceOrCurrent(editor, clipped);
     case "startOfLineDownward":
       return firstNonWhitespace(editor, clipped.row);
     case "lastNonWhitespace":

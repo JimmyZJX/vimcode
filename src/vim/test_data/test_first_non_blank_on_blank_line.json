@@ -1,0 +1,33 @@
+{"Put":{"state":"one\n ˇ   \nthree"}}
+{"Key":"m"}
+{"Key":"a"}
+{"Key":"g"}
+{"Key":"g"}
+{"Key":"'"}
+{"Key":"a"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"one\nˇ    \nthree"}}
+{"Key":"^"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"ˇone\n    \nthree"}}
+{"Key":"+"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"one\n    \nˇthree"}}
+{"Key":"-"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"one\nˇ    \nthree"}}
+{"Key":"_"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"ˇone\n    \nthree"}}
+{"Key":"enter"}
+{"Get":{"state":"one\n   ˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"one\nˇ    \nthree"}}
+{"Key":"d"}
+{"Key":"^"}
+{"Get":{"state":"one\nˇ \nthree","mode":"Normal"}}
+{"Put":{"state":"one\nˇ\t\t\nthree"}}
+{"Key":"^"}
+{"Get":{"state":"one\n\tˇ\t\nthree","mode":"Normal"}}
+{"Put":{"state":"one\n　ˇ　\nthree"}}
+{"Key":"^"}
+{"Get":{"state":"one\nˇ　　\nthree","mode":"Normal"}}

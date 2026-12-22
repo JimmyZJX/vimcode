@@ -876,7 +876,8 @@ export class VSCodeVimEditor implements VimEditorCapabilities {
 				column: model.getLineFirstNonWhitespaceColumn(lineNumber) || model.getLineMaxColumn(lineNumber),
 			});
 		});
-		// The key's job waits for this before the next key runs.
+		// The key's or remap's job waits for this before the next one runs.
+		// Keys typed while the editor has no model in between never reach Vim.
 		this.pendingNativeSelectionSyncs.push(opened.then(undefined, () => undefined));
 	}
 

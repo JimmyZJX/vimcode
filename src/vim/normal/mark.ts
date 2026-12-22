@@ -11,7 +11,7 @@
 //   mark in another document aborts the operator like Vim (E20), where Zed
 //   jumps. Visual marks and builtin change/jump marks remain future work.
 
-import { VimEditorCapabilities } from "../editor.js";
+import { VimEditorCapabilities, clipPosition } from "../editor.js";
 import { Motion } from "../motion.js";
 import { Position, VimSelection, rangeOfSelection, selectionHead } from "../state.js";
 
@@ -48,7 +48,8 @@ export class MarkState {
 
   jumpTo(editor: VimEditorCapabilities, target: Position, { line }: { line: boolean }): Motion {
     this.previousContext = selectionHead(editor.getSelections()[0]);
-    return { type: "jump", position: target, line };
+    // The mark's line may be gone: marks do not follow edits.
+    return { type: "jump", position: clipPosition(editor, target), line };
   }
 
   private markForJump(key: string): Position | undefined {

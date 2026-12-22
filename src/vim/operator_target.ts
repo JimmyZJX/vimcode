@@ -17,6 +17,7 @@ import {
   changeMotionRange,
   firstNonWhitespaceColumn,
   hostViewLineSelectionsForMotion,
+  linewiseCursorAfterDelete,
   motionRange,
 } from "./motion.js";
 import { applyChange } from "./normal/change.js";
@@ -30,7 +31,7 @@ import { paragraphObjectCancelled } from "./normal/object.js";
 import { applyYank } from "./normal/yank.js";
 import { TextObject, argumentObjectFound, blankLineAroundWordRows, surroundObjectFound, tagObjectFound, textObjectRange } from "./object.js";
 import { RegisterName, Registers } from "./registers.js";
-import { Position, TextRange, selectionHead } from "./state.js";
+import { Position, TextRange, comparePositions, selectionHead } from "./state.js";
 
 export type RowRange = {
   startRow: number;
@@ -127,6 +128,8 @@ function isLinewiseMotion(motion: Motion): boolean {
     case "startOfLineDownward":
     case "windowLine":
       return true;
+    case "jump":
+      return motion.line;
     default:
       return false;
   }
@@ -227,6 +230,23 @@ export function operatorTarget(
         rows: heads.flatMap((head, selectionIndex) => {
           const targetRow = Math.max(0, Math.min(head.row + rowDelta, editor.lineCount() - 1));
           return targetRow === head.row ? [] : [rowRange(head, { row: targetRow, column: head.column }, selectionIndex)];
+        }),
+      };
+    }
+    // `'a`: linewise between the cursor row and the mark's. Vim leaves the
+    // cursor on the earlier of where it was and the mark's first non-blank;
+    // a delete keeps its column.
+    if (motion.type === "jump") {
+      return {
+        kind: "linewise",
+        rows: heads.map((head, selectionIndex) => {
+          const target = applyMotion(editor, head, motion, count);
+          const rows = rowRange(head, target, selectionIndex);
+          return {
+            ...rows,
+            column: comparePositions(target, head) < 0 ? target.column : head.column,
+            cursor: linewiseCursorAfterDelete(editor, rows.startRow, head.column, rows.endRow - rows.startRow + 1),
+          };
         }),
       };
     }

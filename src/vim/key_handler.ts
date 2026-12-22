@@ -4,7 +4,7 @@ import type { EasyMotionState } from "./easymotion.js";
 import type { VimEditorCapabilities } from "./editor.js";
 import type { ChangeListState } from "./normal/change_list.js";
 import type { FindState } from "./normal/find.js";
-import type { Marks } from "./normal/mark.js";
+import type { FileMark, Marks } from "./normal/mark.js";
 import type { MacroState, RepeatState } from "./normal/repeat.js";
 import type { SearchStatus } from "./search.js";
 import type { PendingSearch, SearchState } from "./normal/search.js";
@@ -104,6 +104,8 @@ export type HandlerState = {
   // recorded keys back through the dispatcher and each must fully apply before
   // the next. [count]/[register] carry the `3.` / `"a.` overrides.
   requestDotReplay?: (count: number | undefined, register: RegisterName | undefined) => void;
+  // Jump to a file mark set in another document.
+  openDocument?: (mark: FileMark, options: { line: boolean }) => void;
   // A prompt (`/`?` search, the `:` command line, or an operator's search
   // operand) swallowed a key it does not understand. The owner surfaces a
   // transient warning so the swallow is loud rather than a silent no-op.
