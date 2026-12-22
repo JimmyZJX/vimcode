@@ -42,7 +42,7 @@ export function commandModeHandler(key: string, state: HandlerState): HandleResu
     const registerToRead = editor === undefined
       ? undefined
       : commandRegisterToRead(editor, command.value(), {
-          markLine: name => state.marks?.position(name)?.row,
+          markLine: name => state.marks?.position(editor, name)?.row,
         });
     return effect("normal", () => {}, { dotRepeatable: false, registerToRead });
   }

@@ -27,6 +27,7 @@ import { insertModeHandler, replaceModeHandler } from "./insert_handler.js";
 import { searchModeHandler } from "./search_handler.js";
 import { visualModeHandler } from "./visual_handler.js";
 import { RangeOperator, applyOperatorToTarget } from "./operator_target.js";
+import { Marks } from "./normal/mark.js";
 import { MacroRecordingStatus, RecordedKey, RecordedSelection, VisualRepeatAction } from "./normal/repeat.js";
 import type { PendingSearch } from "./normal/search.js";
 import type { SearchStatus } from "./search.js";
@@ -199,6 +200,9 @@ export class Vim {
   }
   private readonly easyMotion = new EasyMotionState();
   private modelState: VimModelState;
+  private get marks(): Marks {
+    return new Marks(this.modelState.marks, this.globalState.fileMarks);
+  }
   private handlerState: HandlerState = { ...initialHandlerState };
   // Vim 'showcmd': the literal keys typed for the in-flight pending command,
   // used only for the status chord display. The buffer is never cleared
@@ -1155,7 +1159,7 @@ export class Vim {
         // visual `:` prefills) to detect the command's register read; without
         // marks the clipboard refresh would be skipped for mark-ranged
         // commands.
-        marks: this.modelState.marks,
+        marks: this.marks,
         reportSwallowedPromptKey: swallowedKey => this.reportSwallowedPromptKey(swallowedKey),
       };
       return commandModeHandler(key, liveState);
@@ -1445,7 +1449,7 @@ export class Vim {
         editor: this.editor,
         registers: this.registers,
         configuration: this.configuration,
-        marks: this.modelState.marks,
+        marks: this.marks,
         find: this.globalState.find,
         changeList: this.modelState.changeList,
         lastInsertPosition: this.modelState.lastInsertPosition,
@@ -2479,7 +2483,7 @@ export class Vim {
     return {
       runNormalKeys: (keys, range) => this.runNormalKeysForCommand(keys, range),
       exOptions: this.globalState.exOptions,
-      markLine: (name: string) => this.modelState.marks.position(name)?.row,
+      markLine: (name: string) => this.marks.position(this.editor, name)?.row,
       registers: this.registers,
       lastSearchPattern: {
         read: () => this.globalState.search.lastPattern(),

@@ -1,7 +1,9 @@
+import { URI } from '../../../../base/common/uri.js';
 import { ICommandService } from '../../../../platform/commands/common/commands.js';
 import { diffInserted, editorFindMatchHighlight } from '../../../../platform/theme/common/colorRegistry.js';
 import { registerThemingParticipant } from '../../../../platform/theme/common/themeService.js';
 import { IActiveCodeEditor, ICodeEditor } from '../../../browser/editorBrowser.js';
+import { ICodeEditorService } from '../../../browser/services/codeEditorService.js';
 import { EditorOption } from '../../../common/config/editorOptions.js';
 import { EnterOperation } from '../../../common/cursor/cursorTypeEditOperations.js';
 import { CursorChangeReason } from '../../../common/cursorEvents.js';
@@ -124,6 +126,7 @@ export class VSCodeVimEditor implements VimEditorCapabilities {
 		private readonly editor: ICodeEditor,
 		private readonly commandService: ICommandService,
 		private readonly languageConfigurationService: ILanguageConfigurationService,
+		private readonly codeEditorService: ICodeEditorService,
 		private readonly logUndo: (message: string) => void = () => undefined,
 		// The controller reads the live configuration; undefined disables the
 		// yank highlight (the default).
@@ -853,6 +856,28 @@ export class VSCodeVimEditor implements VimEditorCapabilities {
 	lineCommentToken(row: number): string | undefined {
 		const languageId = this.model().getLanguageIdAtPosition(row + 1, 1);
 		return this.languageConfigurationService.getLanguageConfiguration(languageId).comments?.lineCommentToken;
+	}
+
+	documentId(): string | undefined {
+		return this.editor.getModel()?.uri.toString();
+	}
+
+	openDocument(document: string, position: VimPosition, { line }: { line: boolean }): void {
+		// Like go to definition: opens in this editor's group.
+		const opened = this.codeEditorService.openCodeEditor({
+			resource: URI.parse(document),
+			options: { selection: { startLineNumber: position.row + 1, startColumn: position.column + 1 } },
+		}, this.editor).then(target => {
+			const model = target?.getModel();
+			const lineNumber = target?.getPosition()?.lineNumber;
+			if (!line || !target || !model || lineNumber === undefined) return;
+			target.setPosition({
+				lineNumber,
+				column: model.getLineFirstNonWhitespaceColumn(lineNumber) || model.getLineMaxColumn(lineNumber),
+			});
+		});
+		// The key's job waits for this before the next key runs.
+		this.pendingNativeSelectionSyncs.push(opened.then(undefined, () => undefined));
 	}
 
 	visibleRowRange(): { top: number; bottom: number } | undefined {

@@ -9,7 +9,7 @@
 
 import { FindState } from "./normal/find.js";
 import { ChangeListState } from "./normal/change_list.js";
-import { MarkState } from "./normal/mark.js";
+import { FileMark, MarkState } from "./normal/mark.js";
 import { MacroState, RepeatState } from "./normal/repeat.js";
 import { SearchState } from "./normal/search.js";
 import { PromptHistory } from "./prompt_history.js";
@@ -24,6 +24,7 @@ export class VimGlobalState {
   readonly repeat = new RepeatState();
   readonly macro = new MacroState();
   readonly find = new FindState();
+  readonly fileMarks = new Map<string, FileMark>();
   /** Ex options toggled with `:set`; only options that change core command
       semantics live here (`:h gdefault`). */
   readonly exOptions = { gdefault: false };

@@ -219,7 +219,7 @@ export class VimController extends Disposable {
 		// editor's stylesheet (matters for auxiliary windows).
 		this._register(codeEditorService.registerDecorationType('vim-easymotion-label', VimEasyMotionLabelDecorationTypeKey, {}, undefined, editor));
 		this.vimClipboard = new VSCodeVimClipboard(clipboardService);
-		this.vimEditor = new VSCodeVimEditor(editor, this.commandService, languageConfigurationService, message => this.logUndo(message), () => this.yankHighlightOptions());
+		this.vimEditor = new VSCodeVimEditor(editor, this.commandService, languageConfigurationService, codeEditorService, message => this.logUndo(message), () => this.yankHighlightOptions());
 		// A background native command (`:w`) completed: selection/content events
 		// were suppressed while it ran ([isExecutingNativeCommand]), so pull one
 		// reconcile — the same path as any external editor change. It is

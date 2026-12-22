@@ -2,7 +2,7 @@ import { RemapTimeoutKey, layeredConfigValue, layeredConfigValueFromSources, nor
 import type { VimKeyRemapping } from "./config.js";
 import { InMemoryVimEditor } from "./editor.js";
 import type { HostDirection, HostRevealTarget } from "./editor.js";
-import { Vim, VimModelState, runKeys } from "./vim.js";
+import { Vim, VimGlobalState, VimModelState, runKeys } from "./vim.js";
 import type { VimSystemClipboard } from "./registers.js";
 import type { SearchDirection, SearchOptions } from "./search.js";
 import { TextRange, charwiseSelection, selectionHead } from "./state.js";
@@ -453,6 +453,59 @@ describe("Zed-inspired Vim core smoke tests", () => {
     vim.attachModelState(firstModel);
     runKeys(vim, ["`", "a"]);
     expect(head(editor)).toEqual({ row: 0, column: 0 });
+  });
+
+  function twoDocuments({ secondNamed }: { secondNamed: boolean }) {
+    const globalState = new VimGlobalState();
+    const first = new InMemoryVimEditor("one\n  two");
+    const second = new InMemoryVimEditor("three\nfour");
+    first.documentId = () => "first";
+    if (secondNamed) second.documentId = () => "second";
+    const opened: unknown[] = [];
+    second.openDocument = (document, position, { line }) => {
+      opened.push({ document, position, line });
+    };
+    return { first, second, opened, firstVim: new Vim(first, {}, globalState), secondVim: new Vim(second, {}, globalState) };
+  }
+
+  it("shares file marks between documents and opens the one holding the mark", () => {
+    const { first, second, opened, firstVim, secondVim } = twoDocuments({ secondNamed: true });
+
+    runKeys(firstVim, ["j", "$", "m", "A", "m", "a", "g", "g", "'", "A"]);
+    expect(head(first)).toEqual({ row: 1, column: 2 });
+
+    runKeys(secondVim, ["`", "a", "`", "A", "'", "A"]);
+    expect(opened).toEqual([
+      { document: "first", position: { row: 1, column: 4 }, line: false },
+      { document: "first", position: { row: 1, column: 4 }, line: true },
+    ]);
+    expect(head(second)).toEqual({ row: 0, column: 0 });
+
+    // Vim E20: an operator and an ex range cannot reach a mark in another
+    // document, and do not go there.
+    runKeys(secondVim, ["d", "'", "A", ...exKeys("'Ad")]);
+    expect(second.getText()).toBe("three\nfour");
+    expect(secondVim.status.pending).toBe(false);
+    expect(opened).toHaveLength(2);
+
+    runKeys(firstVim, ["g", "g", "0", "d", "`", "A"]);
+    expect(first.getText()).toBe("o");
+    runKeys(firstVim, ["u", ...exKeys("'Ad")]);
+    expect(first.getText()).toBe("one");
+  });
+
+  it("keeps uppercase marks local to a document the host does not name", () => {
+    const { first, second, opened, firstVim, secondVim } = twoDocuments({ secondNamed: false });
+
+    runKeys(firstVim, ["j", "m", "A", "k"]);
+    runKeys(secondVim, ["`", "A"]);
+    expect(head(second)).toEqual({ row: 0, column: 0 });
+    expect(opened).toEqual([]);
+
+    runKeys(secondVim, ["j", "l", "m", "A", "g", "g", "`", "A"]);
+    expect(head(second)).toEqual({ row: 1, column: 1 });
+    runKeys(firstVim, ["`", "A"]);
+    expect(head(first)).toEqual({ row: 1, column: 0 });
   });
 
   it("lets handleKeys force Ctrl key handling", () => {

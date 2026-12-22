@@ -250,6 +250,18 @@ export interface VimEditorCapabilities {
       configuration `comments.lineComment`), undefined when it has none. Hosts
       without languages may omit it. */
   lineCommentToken?(row: number): string | undefined;
+  /** A name for the document being edited that every editor of it shares and
+      that still names it after it is closed (VSCode: the model URI). File
+      marks (`mA`) record it. Hosts that cannot name their documents may omit
+      it; `A`-`Z` marks then stay local to the document, like `a`-`z`. */
+  documentId?(): string | undefined;
+  /** Open the document that [documentId] named [document] and put the cursor
+      at [position], or with [line] on the first non-blank of that row: the
+      jump to a file mark set in another document. The host switches documents
+      after this returns, not during the call, and holds the keys typed
+      meanwhile itself. Keys that follow the jump in a macro, a mapping or
+      `:normal` do not wait: they run in the current document. */
+  openDocument?(document: string, position: Position, options: { line: boolean }): void;
 
   // Zed: `normal::search` integrates with `BufferSearchBar` so search motions,
   // highlights, and find-widget state share one source of truth. Locally, the
@@ -361,6 +373,9 @@ export class InMemoryVimEditor implements VimEditorCapabilities {
   private viewportTopRow = 0;
   private rulers: readonly number[] = [];
   private lineCommentTokenValue: string | undefined;
+  /** The file-mark capabilities, for tests to supply. */
+  public documentId?: VimEditorCapabilities["documentId"];
+  public openDocument?: VimEditorCapabilities["openDocument"];
   private readonlyForTest = false;
   public readonly nativeCommands: {
     command: string;

@@ -4,7 +4,7 @@ import type { EasyMotionState } from "./easymotion.js";
 import type { VimEditorCapabilities } from "./editor.js";
 import type { ChangeListState } from "./normal/change_list.js";
 import type { FindState } from "./normal/find.js";
-import type { MarkState } from "./normal/mark.js";
+import type { Marks } from "./normal/mark.js";
 import type { MacroState, RepeatState } from "./normal/repeat.js";
 import type { SearchStatus } from "./search.js";
 import type { PendingSearch, SearchState } from "./normal/search.js";
@@ -55,7 +55,7 @@ export type HandlerState = {
   remapChain?: RemapChain;
   editor?: VimEditorCapabilities;
   registers?: Registers;
-  marks?: MarkState;
+  marks?: Marks;
   find?: FindState;
   changeList?: ChangeListState;
   // The cursor position when insert mode was last left, for `gi` (insert at the

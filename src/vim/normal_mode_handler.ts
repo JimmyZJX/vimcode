@@ -537,7 +537,11 @@ function markJumpHandler(key: string, state: HandlerState): HandleResult<void> {
           "normal",
           () => {
             const motion = marks.jumpMotion(editor, name, { line });
-            if (motion === undefined) return;
+            if (motion === undefined) {
+              const fileMark = marks.fileMarkInAnotherDocument(editor, name);
+              if (fileMark !== undefined) editor.openDocument?.(fileMark.document, fileMark.position, { line });
+              return;
+            }
             applyMotionResults(
               editor,
               editor.getSelections().map(selection => ({
